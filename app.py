@@ -7,6 +7,7 @@ minutes are converted to H:MM strictly for display.
 """
 
 from datetime import date
+from pathlib import Path
 
 import pandas as pd
 import streamlit as st
@@ -14,6 +15,7 @@ import streamlit as st
 from src.consistency import check_session, find_suspicious_sessions, RULES_DOC_PATH
 from src.metrics import cumulative_duration, progress_per_activity, speed_kmh
 from src.models import ACTIVITIES, Session
+from src.report import DEFAULT_REPORTS_DIR, generate_athlete_report
 from src.storage import DEFAULT_SESSIONS_PATH, load_sessions, save_sessions
 from src.validation import validate_session
 from src.weekly import (
@@ -64,6 +66,7 @@ def _init_state() -> None:
     st.session_state.setdefault("action_feedback", None)
     st.session_state.setdefault("weekly_goal_min", DEFAULT_GOAL_MIN)
     st.session_state.setdefault("selected_athlete", None)
+    st.session_state.setdefault("generated_reports", {})
 
 
 def _request_delete(global_idx: int) -> None:
@@ -464,6 +467,49 @@ if selected_athlete is not None:
         },
         alt=f"Recorded training sessions for {selected_athlete}",
     )
+
+    # Individual PDF report export
+    st.subheader("Individual PDF report", anchor=False)
+    with st.container(border=True):
+        report_col_left, report_col_right = st.columns([3, 2], vertical_alignment="center")
+        with report_col_left:
+            st.write(
+                f"Generate a PDF report for **{selected_athlete}** containing KPI summary, "
+                "last 2 ISO weeks comparison, weekly goal progress, Matplotlib charts "
+                "(separate speed axis per activity), consistency flags, and session log."
+            )
+            st.caption(f"Saved to `{DEFAULT_REPORTS_DIR}/`")
+        with report_col_right:
+            with st.container(horizontal=True, vertical_alignment="center"):
+                if st.button(
+                    "Generate PDF",
+                    icon=":material/picture_as_pdf:",
+                    type="primary",
+                    key="generate_pdf_btn",
+                ):
+                    with st.spinner(f"Building PDF report for {selected_athlete}..."):
+                        report_path = generate_athlete_report(
+                            selected_athlete,
+                            all_sessions,
+                            goal_min=float(weekly_goal_min),
+                            reference_date=reference_date_iso,
+                            output_dir=DEFAULT_REPORTS_DIR,
+                        )
+                    st.session_state.generated_reports[selected_athlete] = str(report_path)
+                    st.success(f"Report saved to `{report_path}`.")
+
+                report_path_str = st.session_state.generated_reports.get(selected_athlete)
+                if report_path_str:
+                    report_file = Path(report_path_str)
+                    if report_file.exists():
+                        st.download_button(
+                            "Download PDF",
+                            data=report_file.read_bytes(),
+                            file_name=report_file.name,
+                            mime="application/pdf",
+                            icon=":material/download:",
+                            key="download_pdf_btn",
+                        )
 
 # Manage sessions: Add / Edit / Delete (with session_state confirmation)
 st.subheader("Manage sessions", anchor=False)
