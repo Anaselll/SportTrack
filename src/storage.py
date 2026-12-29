@@ -15,7 +15,17 @@ from pathlib import Path
 from typing import TextIO
 from urllib.parse import quote_plus
 
-from sqlalchemy import Double, Engine, Index, Integer, String, create_engine, delete, select
+from sqlalchemy import (
+    Double,
+    Engine,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    create_engine,
+    delete,
+    select,
+)
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session as OrmSession, mapped_column
 
@@ -81,6 +91,15 @@ class Base(DeclarativeBase):
     """SQLAlchemy declarative base for SportTrack tables."""
 
 
+class UserRow(Base):
+    """ORM mapping for the MySQL ``users`` table."""
+
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(100), nullable=False, unique=True)
+
+
 class SessionRow(Base):
     """ORM mapping for the MySQL ``sessions`` table."""
 
@@ -88,6 +107,11 @@ class SessionRow(Base):
     __table_args__ = (Index("idx_sessions_date_athlete", "date", "athlete"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     athlete: Mapped[str] = mapped_column(String(100), nullable=False)
     date: Mapped[str] = mapped_column(String(10), nullable=False)
     activity: Mapped[str] = mapped_column(String(50), nullable=False)
@@ -120,6 +144,90 @@ def init_db(url: str | None = None, *, engine: Engine | None = None) -> str:
         if owns_engine:
             db_engine.dispose()
     return str(db_engine.url)
+
+
+def _ensure_users(orm_session: OrmSession, names: Iterable[str]) -> dict[str, int]:
+    """Ensure all given user names exist in ``users`` and return name -> id map."""
+    clean_names = sorted({name.strip() for name in names if name.strip()})
+    existing_rows = orm_session.scalars(select(UserRow)).all()
+    user_map = {row.name: row.id for row in existing_rows}
+
+    missing = [UserRow(name=name) for name in clean_names if name not in user_map]
+    if missing:
+        orm_session.add_all(missing)
+        orm_session.flush()
+        for row in missing:
+            user_map[row.name] = row.id
+    return user_map
+
+
+def load_users(url: str | None = None, *, engine: Engine | None = None) -> list[str]:
+    """Load all registered user names from the MySQL ``users`` table.
+
+    Args:
+        url: Optional SQLAlchemy database URL.
+        engine: Optional pre-configured SQLAlchemy Engine.
+
+    Returns:
+        Sorted list of user names.
+    """
+    owns_engine = engine is None
+    db_engine = engine or _create_db_engine(url)
+    try:
+        Base.metadata.create_all(db_engine)
+        with OrmSession(db_engine) as orm_session:
+            names = orm_session.scalars(
+                select(UserRow.name).order_by(UserRow.name.asc())
+            ).all()
+        return [str(name) for name in names]
+    except SQLAlchemyError as exc:
+        raise ValueError(f"Could not load users from MySQL: {exc}") from exc
+    finally:
+        if owns_engine:
+            db_engine.dispose()
+
+
+def add_user(
+    name: str,
+    url: str | None = None,
+    *,
+    engine: Engine | None = None,
+) -> str:
+    """Create a new user in the MySQL ``users`` table.
+
+    Args:
+        name: Display name of the user/athlete.
+        url: Optional SQLAlchemy database URL.
+        engine: Optional pre-configured SQLAlchemy Engine.
+
+    Returns:
+        Normalized user name.
+
+    Raises:
+        ValueError: If name is empty or already exists.
+    """
+    clean_name = name.strip()
+    if not clean_name:
+        raise ValueError("Le nom de l'utilisateur ne peut pas être vide.")
+
+    owns_engine = engine is None
+    db_engine = engine or _create_db_engine(url)
+    try:
+        Base.metadata.create_all(db_engine)
+        with OrmSession(db_engine) as orm_session:
+            with orm_session.begin():
+                existing = orm_session.scalar(
+                    select(UserRow).where(UserRow.name == clean_name)
+                )
+                if existing is not None:
+                    raise ValueError(f"L'utilisateur '{clean_name}' existe déjà.")
+                orm_session.add(UserRow(name=clean_name))
+        return clean_name
+    except SQLAlchemyError as exc:
+        raise ValueError(f"Could not add user to MySQL: {exc}") from exc
+    finally:
+        if owns_engine:
+            db_engine.dispose()
 
 
 def load_sessions(url: str | None = None, *, engine: Engine | None = None) -> list[Session]:
@@ -205,10 +313,14 @@ def save_sessions(
         Base.metadata.create_all(db_engine)
         with OrmSession(db_engine) as orm_session:
             with orm_session.begin():
+                user_map = _ensure_users(
+                    orm_session, (session.athlete for session in session_list)
+                )
                 orm_session.execute(delete(SessionRow))
                 orm_session.add_all(
                     [
                         SessionRow(
+                            user_id=user_map.get(session.athlete),
                             athlete=session.athlete,
                             date=session.date,
                             activity=session.activity,
@@ -317,11 +429,15 @@ def import_csv_to_db(
         Base.metadata.create_all(db_engine)
         with OrmSession(db_engine) as orm_session:
             with orm_session.begin():
+                user_map = _ensure_users(
+                    orm_session, (session.athlete for session in imported)
+                )
                 if replace:
                     orm_session.execute(delete(SessionRow))
                 orm_session.add_all(
                     [
                         SessionRow(
+                            user_id=user_map.get(session.athlete),
                             athlete=session.athlete,
                             date=session.date,
                             activity=session.activity,

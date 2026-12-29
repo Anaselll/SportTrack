@@ -19,9 +19,11 @@ from src.metrics import cumulative_duration, speed_kmh
 from src.models import ACTIVITIES, Session
 from src.report import DEFAULT_REPORTS_DIR, generate_athlete_report
 from src.storage import (
+    add_user,
     get_database_url,
     import_csv_to_db,
     load_sessions,
+    load_users,
     save_sessions,
 )
 from src.validation import validate_session
@@ -75,12 +77,15 @@ def _init_state() -> None:
     st.session_state.setdefault("action_feedback", None)
     st.session_state.setdefault("weekly_goal_min", DEFAULT_GOAL_MIN)
     st.session_state.setdefault("generated_reports", {})
+    st.session_state.setdefault("users", [])
 
     if "sessions" not in st.session_state:
         try:
             st.session_state.sessions = load_sessions(st.session_state.db_url)
+            st.session_state.users = load_users(st.session_state.db_url)
         except ValueError as exc:
             st.session_state.sessions = []
+            st.session_state.users = []
             st.session_state.load_error = str(exc)
 
 
@@ -135,6 +140,7 @@ def _open_import_csv_dialog() -> None:
                 replace=replace_existing,
             )
             st.session_state.sessions = load_sessions(st.session_state.db_url)
+            st.session_state.users = load_users(st.session_state.db_url)
             st.session_state.load_error = None
             st.session_state.action_feedback = (
                 "success",
@@ -145,19 +151,52 @@ def _open_import_csv_dialog() -> None:
             st.error(str(exc), title="Échec de l'import CSV")
 
 
+@st.dialog("Ajouter un utilisateur")
+def _open_add_user_dialog() -> None:
+    """Render a modal dialog form to create a new user in MySQL."""
+    with st.form("dialog_add_user_form", clear_on_submit=True):
+        new_name = st.text_input(
+            "Nom de l'utilisateur",
+            placeholder="ex. Nadia",
+        )
+        submitted = st.form_submit_button("Créer l'utilisateur", type="primary")
+
+    if submitted:
+        try:
+            created = add_user(new_name, url=st.session_state.db_url)
+            st.session_state.users = load_users(st.session_state.db_url)
+            st.session_state.action_feedback = (
+                "success",
+                f"Utilisateur '{created}' ajouté à MySQL.",
+            )
+            st.rerun()
+        except ValueError as exc:
+            st.error(str(exc), title="Impossible d'ajouter l'utilisateur")
+
+
 @st.dialog("Ajouter une séance")
 def _open_add_dialog(
     default_athlete: str,
     default_date: date,
+    available_users: list[str],
 ) -> None:
     """Render a modal dialog form to add a new validated training session."""
+    if not available_users:
+        st.warning("Aucun utilisateur enregistré. Ajoutez d'abord un utilisateur.")
+        return
+
+    default_idx = (
+        available_users.index(default_athlete)
+        if default_athlete in available_users
+        else 0
+    )
     with st.form("dialog_add_session_form", clear_on_submit=True):
         c1, c2 = st.columns(2)
         with c1:
-            add_athlete = st.text_input(
-                "Athlète",
-                value=default_athlete,
-                placeholder="ex. Ali",
+            add_athlete = st.selectbox(
+                "Utilisateur",
+                options=available_users,
+                index=default_idx,
             )
             add_date = st.date_input("Date", value=default_date)
             add_activity = st.selectbox("Activité", options=ACTIVITIES)
@@ -568,7 +607,7 @@ def _build_week_comparison_chart(
 _init_state()
 
 all_sessions: list[Session] = st.session_state.sessions
-athletes = sorted({s.athlete for s in all_sessions})
+athletes = sorted(set(st.session_state.users) | {s.athlete for s in all_sessions})
 
 # Date bounds for filters
 if all_sessions:
@@ -663,6 +702,7 @@ with st.sidebar:
             st.session_state.db_url = db_url_input.strip()
             try:
                 st.session_state.sessions = load_sessions(st.session_state.db_url)
+                st.session_state.users = load_users(st.session_state.db_url)
                 st.session_state.load_error = None
                 st.session_state.action_feedback = (
                     "success",
@@ -687,7 +727,9 @@ if current_page == "Tableau de bord" and BANNER_PATH.exists():
     st.image(str(BANNER_PATH), use_container_width=True)
 
 # Top bar
-top_left, top_mid, top_right = st.columns([3.4, 1.1, 1.3], vertical_alignment="center")
+top_left, top_user, top_mid, top_right = st.columns(
+    [2.8, 1.15, 1.05, 1.2], vertical_alignment="center"
+)
 with top_left:
     if current_page == "Tableau de bord":
         st.title("SportTrack", anchor=False)
@@ -699,6 +741,10 @@ with top_left:
         st.title(current_page, anchor=False)
     st.caption(f"Période du {filter_start_iso} au {filter_end_iso}")
 
+with top_user:
+    if st.button("Ajouter utilisateur", width="stretch"):
+        _open_add_user_dialog()
+
 with top_mid:
     if st.button("Importer CSV", width="stretch"):
         _open_import_csv_dialog()
@@ -706,7 +752,7 @@ with top_mid:
 with top_right:
     if st.button("Ajouter une séance", type="primary", width="stretch"):
         default_ath = "" if selected_athlete == "Tous" else selected_athlete
-        _open_add_dialog(default_ath, filter_end)
+        _open_add_dialog(default_ath, filter_end, athletes)
 
 if st.session_state.load_error:
     st.error(st.session_state.load_error, title="Erreur de chargement SQL")
@@ -921,67 +967,78 @@ elif current_page == "Séances":
     )
 
     if manage_action == "Ajouter":
-        with st.form("add_session_form", clear_on_submit=True):
-            c1, c2, c3 = st.columns(3)
-            with c1:
-                add_athlete = st.text_input(
-                    "Nom du sportif",
-                    value="" if selected_athlete == "Tous" else selected_athlete,
-                    placeholder="ex. Ali",
-                )
-                add_date = st.date_input("Date de la séance", value=filter_end)
-            with c2:
-                add_activity = st.selectbox("Activité", options=ACTIVITIES)
-                add_duration = st.number_input(
-                    "Durée (minutes)",
-                    min_value=1.0,
-                    max_value=2000.0,
-                    value=45.0,
-                    step=5.0,
-                )
-            with c3:
-                add_distance = st.number_input(
-                    "Distance (km)",
-                    min_value=0.0,
-                    max_value=1000.0,
-                    value=8.0,
-                    step=0.5,
-                )
-            submitted = st.form_submit_button("Ajouter la séance", type="primary")
-
-        if submitted:
-            new_session = Session(
-                athlete=add_athlete.strip(),
-                date=add_date.isoformat(),
-                activity=add_activity,
-                duration_min=float(add_duration),
-                distance_km=float(add_distance),
+        if not athletes:
+            st.warning(
+                "Aucun utilisateur disponible. Cliquez sur 'Ajouter utilisateur' en haut "
+                "pour créer un profil avant d'ajouter une séance."
             )
-            try:
-                validate_session(new_session)
-            except ValueError as exc:
-                st.error(str(exc), title="Séance invalide")
-            else:
-                updated = list(all_sessions) + [new_session]
-                updated.sort(key=lambda s: (s.date, s.athlete))
-                flags = check_session(new_session)
-                save_sessions(updated, st.session_state.db_url)
-                st.session_state.sessions = updated
-                if flags:
-                    rules_txt = ", ".join(f"{f.rule_id}: {f.reason}" for f in flags)
-                    st.session_state.action_feedback = (
-                        "warning",
-                        f"Séance ajoutée pour {new_session.athlete}, mais signalée : {rules_txt}",
+        else:
+            default_idx = (
+                athletes.index(selected_athlete)
+                if selected_athlete in athletes
+                else 0
+            )
+            with st.form("add_session_form", clear_on_submit=True):
+                c1, c2, c3 = st.columns(3)
+                with c1:
+                    add_athlete = st.selectbox(
+                        "Utilisateur",
+                        options=athletes,
+                        index=default_idx,
                     )
+                    add_date = st.date_input("Date de la séance", value=filter_end)
+                with c2:
+                    add_activity = st.selectbox("Activité", options=ACTIVITIES)
+                    add_duration = st.number_input(
+                        "Durée (minutes)",
+                        min_value=1.0,
+                        max_value=2000.0,
+                        value=45.0,
+                        step=5.0,
+                    )
+                with c3:
+                    add_distance = st.number_input(
+                        "Distance (km)",
+                        min_value=0.0,
+                        max_value=1000.0,
+                        value=8.0,
+                        step=0.5,
+                    )
+                submitted = st.form_submit_button("Ajouter la séance", type="primary")
+
+            if submitted:
+                new_session = Session(
+                    athlete=add_athlete.strip(),
+                    date=add_date.isoformat(),
+                    activity=add_activity,
+                    duration_min=float(add_duration),
+                    distance_km=float(add_distance),
+                )
+                try:
+                    validate_session(new_session)
+                except ValueError as exc:
+                    st.error(str(exc), title="Séance invalide")
                 else:
-                    st.session_state.action_feedback = (
-                        "success",
-                        (
-                            f"Séance ajoutée pour {new_session.athlete} le {new_session.date} "
-                            f"({new_session.activity}, {format_duration_hm(new_session.duration_min)})."
-                        ),
-                    )
-                st.rerun()
+                    updated = list(all_sessions) + [new_session]
+                    updated.sort(key=lambda s: (s.date, s.athlete))
+                    flags = check_session(new_session)
+                    save_sessions(updated, st.session_state.db_url)
+                    st.session_state.sessions = updated
+                    if flags:
+                        rules_txt = ", ".join(f"{f.rule_id}: {f.reason}" for f in flags)
+                        st.session_state.action_feedback = (
+                            "warning",
+                            f"Séance ajoutée pour {new_session.athlete}, mais signalée : {rules_txt}",
+                        )
+                    else:
+                        st.session_state.action_feedback = (
+                            "success",
+                            (
+                                f"Séance ajoutée pour {new_session.athlete} le {new_session.date} "
+                                f"({new_session.activity}, {format_duration_hm(new_session.duration_min)})."
+                            ),
+                        )
+                    st.rerun()
 
     elif manage_action == "Modifier":
         if not filtered_indexed:
@@ -1002,7 +1059,12 @@ elif current_page == "Séances":
             with st.form(f"edit_session_form_{edit_idx}"):
                 c1, c2, c3 = st.columns(3)
                 with c1:
-                    edit_athlete = st.text_input("Nom du sportif", value=current.athlete)
+                    edit_user_options = sorted(set(athletes) | {current.athlete})
+                    edit_athlete = st.selectbox(
+                        "Utilisateur",
+                        options=edit_user_options,
+                        index=edit_user_options.index(current.athlete),
+                    )
                     edit_date = st.date_input(
                         "Date de la séance",
                         value=date.fromisoformat(current.date),

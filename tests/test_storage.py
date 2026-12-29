@@ -6,10 +6,12 @@ from sqlalchemy.pool import StaticPool
 
 from src.models import Session
 from src.storage import (
+    add_user,
     get_database_url,
     import_csv_to_db,
     init_db,
     load_sessions,
+    load_users,
     save_sessions,
 )
 
@@ -83,6 +85,25 @@ def test_import_csv_to_db_imports_and_validates() -> None:
         assert len(loaded) == 2
         assert loaded[0].athlete == "Ali"
         assert loaded[1].athlete == "Sara"
+        assert load_users(engine=engine) == ["Ali", "Sara"]
+    finally:
+        engine.dispose()
+
+
+def test_add_and_load_users() -> None:
+    """add_user should create users and reject empty or duplicate names."""
+    engine = _make_memory_engine()
+    try:
+        init_db(engine=engine)
+        assert add_user("  Nadia  ", engine=engine) == "Nadia"
+        assert add_user("Ali", engine=engine) == "Ali"
+        assert load_users(engine=engine) == ["Ali", "Nadia"]
+
+        with pytest.raises(ValueError, match="existe déjà"):
+            add_user("Nadia", engine=engine)
+
+        with pytest.raises(ValueError, match="vide"):
+            add_user("   ", engine=engine)
     finally:
         engine.dispose()
 
