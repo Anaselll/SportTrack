@@ -14,10 +14,18 @@ ACCENT_GREEN = "#22C55E"
 
 CSS: str = """
 <style>
-/* Hide default Streamlit chrome */
+/* Hide default Streamlit chrome while keeping sidebar toggle button visible */
 #MainMenu {visibility: hidden;}
-header[data-testid="stHeader"] {visibility: hidden; height: 0;}
 footer {visibility: hidden;}
+header[data-testid="stHeader"] {
+    background: transparent !important;
+    border-bottom: none !important;
+}
+[data-testid="stToolbar"],
+[data-testid="stDecoration"],
+[data-testid="stStatusWidget"] {
+    display: none !important;
+}
 
 /* Base layout and typography */
 .stApp {

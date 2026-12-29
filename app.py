@@ -239,13 +239,14 @@ def _trend_from_series(values: list[float]) -> tuple[str, str]:
     return "0 %", "neutral"
 
 
-def _build_timeline_chart(sessions: list[Session]) -> alt.Chart:
-    """Build an Altair timeline chart (dates x athletes) colored by sport."""
+def _build_timeline_chart(sessions: list[Session]) -> alt.LayerChart:
+    """Build a swimlane Altair timeline (dates x athletes, sub-lanes per sport)."""
     rows = [
         {
             "date": s.date,
             "athlete": s.athlete,
             "activity": s.activity,
+            "duration_min": round(s.duration_min, 1),
             "duration_hm": format_duration_hm(s.duration_min),
             "distance_km": round(s.distance_km, 2),
         }
@@ -253,18 +254,27 @@ def _build_timeline_chart(sessions: list[Session]) -> alt.Chart:
     ]
     df = pd.DataFrame(rows)
 
-    return (
+    lanes = (
         alt.Chart(df)
-        .mark_circle(size=105, opacity=0.92)
+        .mark_rule(color="#1F2D26", strokeWidth=1.5)
+        .encode(y=alt.Y("athlete:N", title="Sportif"))
+    )
+
+    points = (
+        alt.Chart(df)
+        .mark_circle(opacity=0.92, stroke="#0B0F0D", strokeWidth=1.2)
         .encode(
             x=alt.X(
                 "date:T",
                 title="Date",
                 axis=alt.Axis(
+                    format="%d %b",
+                    tickCount=6,
                     labelColor="#94A89D",
                     titleColor="#94A89D",
                     gridColor="#1F2D26",
-                    gridOpacity=0.45,
+                    gridDash=[3, 3],
+                    gridOpacity=0.5,
                     domainColor="#1F2D26",
                 ),
             ),
@@ -273,10 +283,18 @@ def _build_timeline_chart(sessions: list[Session]) -> alt.Chart:
                 title="Sportif",
                 axis=alt.Axis(
                     labelColor="#E5F2EA",
+                    labelFontWeight="bold",
                     titleColor="#94A89D",
                     grid=False,
+                    ticks=False,
                     domainColor="#1F2D26",
                 ),
+            ),
+            yOffset=alt.YOffset("activity:N"),
+            size=alt.Size(
+                "duration_min:Q",
+                scale=alt.Scale(range=[55, 240]),
+                legend=None,
             ),
             color=alt.Color(
                 "activity:N",
@@ -289,25 +307,31 @@ def _build_timeline_chart(sessions: list[Session]) -> alt.Chart:
                     orient="top",
                     titleColor="#94A89D",
                     labelColor="#E5F2EA",
+                    symbolSize=120,
                 ),
             ),
             tooltip=[
                 alt.Tooltip("athlete:N", title="Sportif"),
-                alt.Tooltip("date:T", title="Date"),
+                alt.Tooltip("date:T", title="Date", format="%Y-%m-%d"),
                 alt.Tooltip("activity:N", title="Activité"),
                 alt.Tooltip("duration_hm:N", title="Durée"),
                 alt.Tooltip("distance_km:Q", title="Distance (km)", format=".2f"),
             ],
         )
+    )
+
+    return (
+        alt.layer(lanes, points)
         .properties(
             title=alt.TitleParams(
-                text="Chronologie des séances",
+                text="Chronologie des séances (taille = durée)",
                 color="#E5F2EA",
                 fontSize=15,
                 anchor="start",
             ),
-            height=290,
+            height=300,
             background="transparent",
+            padding={"top": 8, "bottom": 4, "left": 4, "right": 8},
         )
         .configure_view(strokeWidth=0)
     )
