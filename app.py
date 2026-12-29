@@ -16,6 +16,7 @@ import streamlit as st
 
 from src.consistency import RULES_DOC_PATH, check_session, find_suspicious_sessions
 from src.metrics import cumulative_duration, speed_kmh
+from src.ml_anomaly import evaluate_on_injected, score_sessions
 from src.models import ACTIVITIES, Session
 from src.report import DEFAULT_REPORTS_DIR, generate_athlete_report
 from src.storage import (
@@ -906,18 +907,31 @@ if current_page == "Tableau de bord":
 
     with alert_right:
         st.markdown("**Modèle ML**")
-        st.info(
-            "Détection statistique d'anomalies de vitesse (écart > 2,5 écarts-types) "
-            "calculée séparément pour chaque sport."
-        )
-        ml_outliers = _find_ml_speed_outliers(filtered_sessions)
-        if not ml_outliers:
+        ml_results = score_sessions(filtered_sessions)
+        ml_flags = [r for r in ml_results if r.is_anomaly]
+
+        synthetic_injected = [
+            Session("Ali", "2026-12-20", "course", 20.0, 25.0),
+            Session("Sara", "2026-12-21", "vélo", 25.0, 60.0),
+            Session("Youssef", "2026-12-22", "natation", 15.0, 8.0),
+        ]
+        if filtered_sessions:
+            eval_metrics = evaluate_on_injected(filtered_sessions, synthetic_injected)
+            st.info(
+                f"IsolationForest par sport · Rappel sur anomalies injectées : "
+                f"{eval_metrics['recall'] * 100:.0f} % "
+                f"({eval_metrics['detected']}/{eval_metrics['total_injected']})."
+            )
+        else:
+            st.info("IsolationForest par sport · Aucune séance à évaluer.")
+
+        if not ml_flags:
             st.write("Aucune alerte")
         else:
-            for session, spd, z_score in ml_outliers:
+            for flag in ml_flags:
                 st.warning(
-                    f"{session.athlete} · {session.date} · {session.activity} : "
-                    f"vitesse {spd:.1f} km/h (z = {z_score:+.2f})."
+                    f"{flag.session.athlete} · {flag.session.date} · "
+                    f"{flag.session.activity} : {flag.reason}"
                 )
 
 # ---------------------------------------------------------------------------
