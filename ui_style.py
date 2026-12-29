@@ -273,17 +273,6 @@ h1, h2, h3 {
     font-variant-numeric: tabular-nums;
 }
 
-.status-badge-ok {
-    font-size: 11px;
-    font-weight: 600;
-    color: #22C55E;
-    background-color: rgba(34, 197, 94, 0.12);
-    border: 1px solid rgba(34, 197, 94, 0.35);
-    padding: 2px 8px;
-    border-radius: 6px;
-    white-space: nowrap;
-}
-
 .status-badge-warn {
     font-size: 11px;
     font-weight: 600;

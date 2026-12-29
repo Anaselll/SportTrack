@@ -333,6 +333,7 @@ def _build_timeline_chart(sessions: list[Session]) -> alt.LayerChart:
             background="transparent",
             padding={"top": 8, "bottom": 4, "left": 4, "right": 8},
         )
+        .properties(height=42, background="transparent")
         .configure_view(strokeWidth=0)
     )
 
