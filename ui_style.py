@@ -1,6 +1,8 @@
 """Visual styling and reusable UI helpers for the SportTrack dashboard."""
 
+import base64
 import html
+from pathlib import Path
 
 import streamlit as st
 
@@ -149,6 +151,14 @@ h1, h2, h3 {
     height: 20px;
 }
 
+/* Keep charts opaque over the background image */
+[data-testid="stVegaLiteChart"] {
+    background-color: #121A16;
+    border: 1px solid #1F2D26;
+    border-radius: 10px;
+    padding: 12px;
+}
+
 /* KPI cards: flat #121A16, #1F2D26 border, 3px #22C55E top border */
 .st-card {
     background-color: #121A16;
@@ -287,9 +297,32 @@ h1, h2, h3 {
 """
 
 
+def _load_background_css() -> str:
+    """Return CSS for the .stApp background image, or empty string if missing."""
+    bg_path = Path(__file__).parent / "assets" / "background.jpg"
+    if not bg_path.is_file():
+        return ""
+    encoded = base64.b64encode(bg_path.read_bytes()).decode("ascii")
+    return f"""
+    <style>
+    .stApp {{
+        background-image:
+            linear-gradient(rgba(11, 15, 13, 0.88), rgba(11, 15, 13, 0.94)),
+            url("data:image/jpeg;base64,{encoded}");
+        background-size: cover;
+        background-position: center;
+        background-attachment: fixed;
+    }}
+    </style>
+    """
+
+
 def apply_style() -> None:
-    """Inject the custom dark-theme CSS into the Streamlit page."""
+    """Inject the custom dark-theme CSS and optional background into the page."""
     st.markdown(CSS, unsafe_allow_html=True)
+    bg_css = _load_background_css()
+    if bg_css:
+        st.markdown(bg_css, unsafe_allow_html=True)
 
 
 def kpi_card(
