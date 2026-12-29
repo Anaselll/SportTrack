@@ -1,50 +1,98 @@
-"""Tests for SQLAlchemy-backed session persistence."""
-
-from pathlib import Path
+"""Tests for SQLAlchemy-backed MySQL storage and CSV import."""
 
 import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.pool import StaticPool
 
 from src.models import Session
-from src.storage import DEFAULT_DB_PATH, init_db, load_sessions, save_sessions
+from src.storage import (
+    get_database_url,
+    import_csv_to_db,
+    init_db,
+    load_sessions,
+    save_sessions,
+)
 
 
-def test_load_sessions_missing_db_raises_file_not_found(tmp_path: Path) -> None:
-    """Loading from a non-existent SQLite file should raise FileNotFoundError."""
-    missing = tmp_path / "missing.db"
-    with pytest.raises(FileNotFoundError):
-        load_sessions(missing)
+def _make_memory_engine():
+    """Create an in-memory SQLAlchemy engine with no .db file on disk."""
+    return create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+        future=True,
+    )
 
 
-def test_save_and_load_sessions_roundtrip(tmp_path: Path) -> None:
-    """Sessions saved via SQLAlchemy should round-trip cleanly."""
-    db_path = tmp_path / "test_sporttrack.db"
-    init_db(db_path)
-
-    samples = [
-        Session("Sara", "2026-10-12", "vélo", 60.0, 25.5),
-        Session("Ali", "2026-10-10", "course", 45.0, 9.0),
-    ]
-    save_sessions(samples, db_path, validate=True)
-
-    loaded = load_sessions(db_path)
-    assert loaded == [
-        Session("Ali", "2026-10-10", "course", 45.0, 9.0),
-        Session("Sara", "2026-10-12", "vélo", 60.0, 25.5),
-    ]
+def test_get_database_url_defaults_to_mysql_pymysql(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Default database URL should target MySQL via PyMySQL."""
+    monkeypatch.delenv("SPORTTRACK_DATABASE_URL", raising=False)
+    monkeypatch.delenv("MYSQL_HOST", raising=False)
+    monkeypatch.delenv("MYSQL_USER", raising=False)
+    monkeypatch.delenv("MYSQL_PASSWORD", raising=False)
+    monkeypatch.delenv("MYSQL_DATABASE", raising=False)
+    url = get_database_url()
+    assert url.startswith("mysql+pymysql://")
+    assert "@localhost:3306/sporttrack" in url
 
 
-def test_save_sessions_with_validate_rejects_invalid_data(tmp_path: Path) -> None:
+def test_save_and_load_sessions_roundtrip() -> None:
+    """Sessions saved via SQLAlchemy should round-trip ordered by date and athlete."""
+    engine = _make_memory_engine()
+    try:
+        init_db(engine=engine)
+        samples = [
+            Session("Sara", "2026-10-12", "vélo", 60.0, 25.5),
+            Session("Ali", "2026-10-10", "course", 45.0, 9.0),
+        ]
+        save_sessions(samples, validate=True, engine=engine)
+
+        loaded = load_sessions(engine=engine)
+        assert loaded == [
+            Session("Ali", "2026-10-10", "course", 45.0, 9.0),
+            Session("Sara", "2026-10-12", "vélo", 60.0, 25.5),
+        ]
+    finally:
+        engine.dispose()
+
+
+def test_save_sessions_with_validate_rejects_invalid_data() -> None:
     """save_sessions(..., validate=True) must reject invalid sessions."""
-    db_path = tmp_path / "invalid.db"
-    bad = [Session("Ali", "2026-10-10", "course", 0.0, 5.0)]
-    with pytest.raises(ValueError, match="duration_min"):
-        save_sessions(bad, db_path, validate=True)
+    engine = _make_memory_engine()
+    try:
+        bad = [Session("Ali", "2026-10-10", "course", 0.0, 5.0)]
+        with pytest.raises(ValueError, match="duration_min"):
+            save_sessions(bad, validate=True, engine=engine)
+    finally:
+        engine.dispose()
 
 
-def test_default_sqlite_db_contains_60_sessions() -> None:
-    """The seeded SQLite database must contain 60 valid sessions."""
-    db_path = Path(__file__).resolve().parent.parent / DEFAULT_DB_PATH
-    assert db_path.exists()
-    sessions = load_sessions(db_path)
-    assert len(sessions) == 60
-    assert {s.athlete for s in sessions} == {"Ali", "Sara", "Youssef"}
+def test_import_csv_to_db_imports_and_validates() -> None:
+    """import_csv_to_db should parse CSV bytes, validate, and insert into SQL."""
+    engine = _make_memory_engine()
+    try:
+        csv_bytes = (
+            "athlete,date,activity,duration_min,distance_km\n"
+            "Ali,2026-10-01,course,30,6.0\n"
+            "Sara,2026-10-02,vélo,60,24.0\n"
+        ).encode("utf-8")
+
+        count = import_csv_to_db(csv_bytes, replace=True, engine=engine)
+        assert count == 2
+        loaded = load_sessions(engine=engine)
+        assert len(loaded) == 2
+        assert loaded[0].athlete == "Ali"
+        assert loaded[1].athlete == "Sara"
+    finally:
+        engine.dispose()
+
+
+def test_import_csv_to_db_rejects_missing_columns() -> None:
+    """import_csv_to_db must reject CSV files missing required columns."""
+    engine = _make_memory_engine()
+    try:
+        bad_csv = b"athlete,date\nAli,2026-10-01\n"
+        with pytest.raises(ValueError, match="missing required columns"):
+            import_csv_to_db(bad_csv, engine=engine)
+    finally:
+        engine.dispose()

@@ -1,12 +1,10 @@
 """Tests for SportTrack metrics and generated dataset integrity."""
 
-from pathlib import Path
-
 import pytest
 
+from scripts.generate_sessions import generate_sessions
 from src.metrics import cumulative_duration, progress_per_activity, speed_kmh
 from src.models import Session
-from src.storage import DEFAULT_DB_PATH, load_sessions
 from src.validation import validate_session
 
 
@@ -79,12 +77,9 @@ def test_progress_per_activity_rejects_unknown_activity() -> None:
         progress_per_activity([], "tennis")
 
 
-def test_generated_db_has_60_valid_sessions() -> None:
-    """data/sporttrack.db must contain 60 valid sessions for Ali, Sara, Youssef."""
-    db_path = Path(__file__).resolve().parent.parent / DEFAULT_DB_PATH
-    assert db_path.exists()
-
-    sessions = load_sessions(db_path)
+def test_generated_sessions_has_60_valid_sessions() -> None:
+    """generate_sessions() must produce 60 valid sessions for Ali, Sara, Youssef."""
+    sessions = generate_sessions()
     assert len(sessions) == 60
     assert {s.athlete for s in sessions} == {"Ali", "Sara", "Youssef"}
 

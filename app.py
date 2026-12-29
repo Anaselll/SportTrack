@@ -18,7 +18,12 @@ from src.consistency import RULES_DOC_PATH, check_session, find_suspicious_sessi
 from src.metrics import cumulative_duration, speed_kmh
 from src.models import ACTIVITIES, Session
 from src.report import DEFAULT_REPORTS_DIR, generate_athlete_report
-from src.storage import DEFAULT_SESSIONS_PATH, load_sessions, save_sessions
+from src.storage import (
+    get_database_url,
+    import_csv_to_db,
+    load_sessions,
+    save_sessions,
+)
 from src.validation import validate_session
 from src.weekly import (
     iso_week_key,
@@ -64,20 +69,19 @@ def _session_label(global_idx: int, session: Session) -> str:
 
 def _init_state() -> None:
     """Initialize all application session-state keys in one place."""
-    if "sessions" not in st.session_state:
-        try:
-            st.session_state.sessions = load_sessions(DEFAULT_SESSIONS_PATH)
-        except FileNotFoundError:
-            st.session_state.sessions = []
-        except ValueError as exc:
-            st.session_state.sessions = []
-            st.session_state.load_error = str(exc)
-
+    st.session_state.setdefault("db_url", get_database_url())
     st.session_state.setdefault("load_error", None)
     st.session_state.setdefault("pending_delete_index", None)
     st.session_state.setdefault("action_feedback", None)
     st.session_state.setdefault("weekly_goal_min", DEFAULT_GOAL_MIN)
     st.session_state.setdefault("generated_reports", {})
+
+    if "sessions" not in st.session_state:
+        try:
+            st.session_state.sessions = load_sessions(st.session_state.db_url)
+        except ValueError as exc:
+            st.session_state.sessions = []
+            st.session_state.load_error = str(exc)
 
 
 def _request_delete(global_idx: int) -> None:
@@ -96,7 +100,7 @@ def _confirm_delete() -> None:
     sessions: list[Session] = st.session_state.sessions
     if idx is not None and 0 <= idx < len(sessions):
         removed = sessions.pop(idx)
-        save_sessions(sessions, DEFAULT_SESSIONS_PATH)
+        save_sessions(sessions, st.session_state.db_url)
         st.session_state.sessions = sessions
         st.session_state.action_feedback = (
             "success",
@@ -106,6 +110,39 @@ def _confirm_delete() -> None:
             ),
         )
     st.session_state.pending_delete_index = None
+
+
+@st.dialog("Importer CSV vers MySQL")
+def _open_import_csv_dialog() -> None:
+    """Render a modal dialog to import a CSV file into the MySQL database."""
+    uploaded_file = st.file_uploader(
+        "Choisir un fichier CSV",
+        type=["csv"],
+        help="Colonnes requises : athlete, date, activity, duration_min, distance_km.",
+    )
+    replace_existing = st.checkbox(
+        "Remplacer les séances existantes dans MySQL",
+        value=False,
+    )
+    if st.button("Importer vers MySQL", type="primary", width="stretch"):
+        if uploaded_file is None:
+            st.warning("Veuillez sélectionner un fichier CSV.")
+            return
+        try:
+            count = import_csv_to_db(
+                uploaded_file.getvalue(),
+                url=st.session_state.db_url,
+                replace=replace_existing,
+            )
+            st.session_state.sessions = load_sessions(st.session_state.db_url)
+            st.session_state.load_error = None
+            st.session_state.action_feedback = (
+                "success",
+                f"{count} séance(s) importée(s) dans MySQL.",
+            )
+            st.rerun()
+        except ValueError as exc:
+            st.error(str(exc), title="Échec de l'import CSV")
 
 
 @st.dialog("Ajouter une séance")
@@ -157,7 +194,7 @@ def _open_add_dialog(
             updated = list(st.session_state.sessions) + [new_session]
             updated.sort(key=lambda s: (s.date, s.athlete))
             flags = check_session(new_session)
-            save_sessions(updated, DEFAULT_SESSIONS_PATH)
+            save_sessions(updated, st.session_state.db_url)
             st.session_state.sessions = updated
             if flags:
                 rules_txt = ", ".join(f"{f.rule_id}: {f.reason}" for f in flags)
@@ -615,6 +652,26 @@ with st.sidebar:
     )
     st.progress(min(1.0, goal_status.progress_pct / 100.0))
 
+    with st.expander("Connexion MySQL"):
+        db_url_input = st.text_input(
+            "URL SQLAlchemy MySQL",
+            value=st.session_state.db_url,
+            type="default",
+            key="mysql_url_input",
+        )
+        if st.button("Connecter / Recharger", width="stretch"):
+            st.session_state.db_url = db_url_input.strip()
+            try:
+                st.session_state.sessions = load_sessions(st.session_state.db_url)
+                st.session_state.load_error = None
+                st.session_state.action_feedback = (
+                    "success",
+                    "Connexion MySQL réussie et séances rechargées.",
+                )
+            except ValueError as exc:
+                st.session_state.load_error = str(exc)
+            st.rerun()
+
 # Apply filters
 filtered_indexed: list[tuple[int, Session]] = [
     (idx, s)
@@ -630,7 +687,7 @@ if current_page == "Tableau de bord" and BANNER_PATH.exists():
     st.image(str(BANNER_PATH), use_container_width=True)
 
 # Top bar
-top_left, top_right = st.columns([4, 1], vertical_alignment="center")
+top_left, top_mid, top_right = st.columns([3.4, 1.1, 1.3], vertical_alignment="center")
 with top_left:
     if current_page == "Tableau de bord":
         st.title("SportTrack", anchor=False)
@@ -641,6 +698,10 @@ with top_left:
     else:
         st.title(current_page, anchor=False)
     st.caption(f"Période du {filter_start_iso} au {filter_end_iso}")
+
+with top_mid:
+    if st.button("Importer CSV", width="stretch"):
+        _open_import_csv_dialog()
 
 with top_right:
     if st.button("Ajouter une séance", type="primary", width="stretch"):
@@ -904,7 +965,7 @@ elif current_page == "Séances":
                 updated = list(all_sessions) + [new_session]
                 updated.sort(key=lambda s: (s.date, s.athlete))
                 flags = check_session(new_session)
-                save_sessions(updated, DEFAULT_SESSIONS_PATH)
+                save_sessions(updated, st.session_state.db_url)
                 st.session_state.sessions = updated
                 if flags:
                     rules_txt = ", ".join(f"{f.rule_id}: {f.reason}" for f in flags)
@@ -991,7 +1052,7 @@ elif current_page == "Séances":
                     updated[edit_idx] = edited_session
                     updated.sort(key=lambda s: (s.date, s.athlete))
                     flags = check_session(edited_session)
-                    save_sessions(updated, DEFAULT_SESSIONS_PATH)
+                    save_sessions(updated, st.session_state.db_url)
                     st.session_state.sessions = updated
                     if flags:
                         rules_txt = ", ".join(f"{f.rule_id}: {f.reason}" for f in flags)

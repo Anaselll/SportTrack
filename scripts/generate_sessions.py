@@ -1,4 +1,4 @@
-"""Generate 60 realistic sample sessions for SportTrack and save to SQLite."""
+"""Generate 60 realistic sample sessions for SportTrack and seed MySQL."""
 
 import csv
 from datetime import date, timedelta
@@ -94,11 +94,10 @@ def write_sessions_csv(sessions: list[Session], output_path: Path) -> None:
 
 
 def main() -> None:
-    """Generate sample sessions and persist them to data/sporttrack.db."""
-    db_path = PROJECT_ROOT / "data" / "sporttrack.db"
+    """Generate sample sessions and persist them to MySQL Server."""
     sessions = generate_sessions()
-    save_sessions(sessions, db_path, validate=True)
-    print(f"Generated {len(sessions)} sessions -> {db_path}")
+    url = save_sessions(sessions, validate=True)
+    print(f"Generated {len(sessions)} sessions -> {url}")
 
 
 if __name__ == "__main__":
