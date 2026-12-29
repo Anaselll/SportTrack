@@ -6,8 +6,8 @@ Dates stay ISO strings (YYYY-MM-DD) and durations stay in minutes internally;
 minutes are converted to H:MM strictly for display.
 """
 
-from collections import Counter
-from datetime import date, timedelta
+from datetime import date
+import math
 from pathlib import Path
 
 import altair as alt
@@ -15,40 +15,32 @@ import pandas as pd
 import streamlit as st
 
 from src.consistency import RULES_DOC_PATH, check_session, find_suspicious_sessions
-from src.metrics import cumulative_duration, progress_per_activity, speed_kmh
+from src.metrics import cumulative_duration, speed_kmh
 from src.models import ACTIVITIES, Session
 from src.report import DEFAULT_REPORTS_DIR, generate_athlete_report
 from src.storage import DEFAULT_SESSIONS_PATH, load_sessions, save_sessions
 from src.validation import validate_session
 from src.weekly import (
-    compare_last_two_weeks,
     iso_week_key,
+    last_two_iso_weeks,
     weekly_goal_status,
     weekly_series_with_gaps,
 )
 from ui_style import (
+    ACCENT_VIOLET,
     ACTIVITY_COLORS,
-    DEFAULT_ACCENT,
     apply_style,
     kpi_card,
-    render_sport_legend,
+    render_session_row,
 )
 
 DEFAULT_GOAL_MIN = 180
-WEEKDAYS_FR = [
-    "Lundi",
-    "Mardi",
-    "Mercredi",
-    "Jeudi",
-    "Vendredi",
-    "Samedi",
-    "Dimanche",
-]
+NAV_ITEMS = ["Tableau de bord", "Séances", "Analyse", "Rapport"]
 
 st.set_page_config(
     page_title="SportTrack — Suivi des performances sportives",
-    page_icon=":material/directions_run:",
     layout="wide",
+    initial_sidebar_state="expanded",
 )
 apply_style()
 
@@ -84,7 +76,6 @@ def _init_state() -> None:
     st.session_state.setdefault("pending_delete_index", None)
     st.session_state.setdefault("action_feedback", None)
     st.session_state.setdefault("weekly_goal_min", DEFAULT_GOAL_MIN)
-    st.session_state.setdefault("selected_athlete", None)
     st.session_state.setdefault("generated_reports", {})
 
 
@@ -116,317 +107,174 @@ def _confirm_delete() -> None:
     st.session_state.pending_delete_index = None
 
 
-def _reload_from_disk() -> None:
-    """Reload sessions from data/sessions.csv."""
-    try:
-        st.session_state.sessions = load_sessions(DEFAULT_SESSIONS_PATH)
-        st.session_state.load_error = None
-        st.session_state.pending_delete_index = None
-        st.session_state.action_feedback = ("info", "Données rechargées depuis le CSV.")
-    except (FileNotFoundError, ValueError) as exc:
-        st.session_state.load_error = str(exc)
+@st.dialog("Ajouter une séance")
+def _open_add_dialog(
+    default_athlete: str,
+    default_date: date,
+) -> None:
+    """Render a modal dialog form to add a new validated training session."""
+    with st.form("dialog_add_session_form", clear_on_submit=True):
+        c1, c2 = st.columns(2)
+        with c1:
+            add_athlete = st.text_input(
+                "Athlète",
+                value=default_athlete,
+                placeholder="ex. Ali",
+            )
+            add_date = st.date_input("Date", value=default_date)
+            add_activity = st.selectbox("Activité", options=ACTIVITIES)
+        with c2:
+            add_duration = st.number_input(
+                "Durée (minutes)",
+                min_value=1.0,
+                max_value=2000.0,
+                value=45.0,
+                step=5.0,
+            )
+            add_distance = st.number_input(
+                "Distance (km)",
+                min_value=0.0,
+                max_value=1000.0,
+                value=8.0,
+                step=0.5,
+            )
+        submitted = st.form_submit_button("Enregistrer", type="primary")
 
-
-def _build_goal_ring_chart(
-    done_min: float,
-    goal_min: float,
-    progress_pct: float,
-    has_week_sessions: bool,
-) -> alt.LayerChart:
-    """Build an Altair arc chart showing weekly goal completion."""
-    clamped_pct = min(100.0, max(0.0, progress_pct)) if has_week_sessions else 0.0
-    ring_color = "#10B981" if progress_pct >= 100.0 and has_week_sessions else "#06B6D4"
-
-    ring_df = pd.DataFrame(
-        [
-            {"segment": "Réalisé", "value": clamped_pct, "order": 1},
-            {"segment": "Restant", "value": max(0.0, 100.0 - clamped_pct), "order": 2},
-        ]
-    )
-
-    arc = (
-        alt.Chart(ring_df)
-        .mark_arc(innerRadius=68, outerRadius=94, cornerRadius=6)
-        .encode(
-            theta=alt.Theta("value:Q", stack=True),
-            order=alt.Order("order:Q"),
-            color=alt.Color(
-                "segment:N",
-                scale=alt.Scale(
-                    domain=["Réalisé", "Restant"],
-                    range=[ring_color, "#1E293B"],
-                ),
-                legend=None,
-            ),
-            tooltip=[
-                alt.Tooltip("segment:N", title="État"),
-                alt.Tooltip("value:Q", title="Part (%)", format=".0f"),
-            ],
+    if submitted:
+        new_session = Session(
+            athlete=add_athlete.strip(),
+            date=add_date.isoformat(),
+            activity=add_activity,
+            duration_min=float(add_duration),
+            distance_km=float(add_distance),
         )
-    )
-
-    pct_label = f"{progress_pct:.0f} %" if has_week_sessions else "0 %"
-    sub_label = (
-        f"({int(round(done_min))} / {int(round(goal_min))} min)"
-        if has_week_sessions
-        else "Aucune séance"
-    )
-    center_df = pd.DataFrame([{"pct": pct_label, "sub": sub_label}])
-
-    pct_text = (
-        alt.Chart(center_df)
-        .mark_text(dy=-8, fontSize=28, fontWeight="bold", color="#E2E8F0")
-        .encode(text="pct:N")
-    )
-    sub_text = (
-        alt.Chart(center_df)
-        .mark_text(dy=18, fontSize=12, color="#94A3B8")
-        .encode(text="sub:N")
-    )
-
-    return (
-        alt.layer(arc, pct_text, sub_text)
-        .properties(
-            title=alt.TitleParams(
-                text="Objectif hebdomadaire",
-                color="#F1F5F9",
-                fontSize=15,
-                anchor="start",
-            ),
-            height=250,
-            background="transparent",
-        )
-        .configure_view(strokeWidth=0)
-    )
-
-
-def _build_heatmap_chart(
-    sessions: list[Session],
-    reference_date_iso: str,
-) -> alt.Chart:
-    """Build an Altair training heatmap (weeks x weekdays) including empty days."""
-    first_day = min(date.fromisoformat(s.date) for s in sessions)
-    last_day = max(
-        date.fromisoformat(reference_date_iso),
-        max(date.fromisoformat(s.date) for s in sessions),
-    )
-
-    start_monday = first_day - timedelta(days=first_day.isoweekday() - 1)
-    end_sunday = last_day + timedelta(days=7 - last_day.isoweekday())
-
-    daily_totals: dict[str, float] = {}
-    for session in sessions:
-        daily_totals[session.date] = (
-            daily_totals.get(session.date, 0.0) + session.duration_min
-        )
-
-    rows: list[dict[str, object]] = []
-    week_order: list[str] = []
-    cursor = start_monday
-    while cursor <= end_sunday:
-        iso_str = cursor.isoformat()
-        week_key = iso_week_key(iso_str)
-        if week_key not in week_order:
-            week_order.append(week_key)
-        rows.append(
-            {
-                "date": iso_str,
-                "week": week_key,
-                "weekday": WEEKDAYS_FR[cursor.isoweekday() - 1],
-                "minutes": round(daily_totals.get(iso_str, 0.0), 1),
-            }
-        )
-        cursor += timedelta(days=1)
-
-    heatmap_df = pd.DataFrame(rows)
-    max_minutes = max(float(heatmap_df["minutes"].max()), 1.0)
-
-    return (
-        alt.Chart(heatmap_df)
-        .mark_rect(cornerRadius=4, stroke="#0B1220", strokeWidth=2)
-        .encode(
-            x=alt.X(
-                "week:N",
-                sort=week_order,
-                title="Semaine ISO",
-                axis=alt.Axis(
-                    labelColor="#94A3B8",
-                    titleColor="#94A3B8",
-                    labelAngle=-35,
-                    grid=False,
-                    domain=False,
-                    ticks=False,
-                ),
-            ),
-            y=alt.Y(
-                "weekday:N",
-                sort=WEEKDAYS_FR,
-                title="Jour de la semaine",
-                axis=alt.Axis(
-                    labelColor="#94A3B8",
-                    titleColor="#94A3B8",
-                    grid=False,
-                    domain=False,
-                    ticks=False,
-                ),
-            ),
-            color=alt.condition(
-                alt.datum.minutes > 0,
-                alt.Color(
-                    "minutes:Q",
-                    title="Minutes",
-                    scale=alt.Scale(
-                        domain=[1, max_minutes],
-                        range=["#155E75", "#06B6D4", "#38BDF8"],
+        try:
+            validate_session(new_session)
+        except ValueError as exc:
+            st.error(str(exc), title="Séance invalide")
+        else:
+            updated = list(st.session_state.sessions) + [new_session]
+            updated.sort(key=lambda s: (s.date, s.athlete))
+            flags = check_session(new_session)
+            save_sessions(updated, DEFAULT_SESSIONS_PATH)
+            st.session_state.sessions = updated
+            if flags:
+                rules_txt = ", ".join(f"{f.rule_id}: {f.reason}" for f in flags)
+                st.session_state.action_feedback = (
+                    "warning",
+                    f"Séance ajoutée pour {new_session.athlete}, mais signalée : {rules_txt}",
+                )
+            else:
+                st.session_state.action_feedback = (
+                    "success",
+                    (
+                        f"Séance ajoutée pour {new_session.athlete} le {new_session.date} "
+                        f"({new_session.activity}, {format_duration_hm(new_session.duration_min)})."
                     ),
-                    legend=alt.Legend(
-                        titleColor="#94A3B8",
-                        labelColor="#94A3B8",
-                        orient="bottom",
-                    ),
-                ),
-                alt.value("#16233F"),
-            ),
-            tooltip=[
-                alt.Tooltip("date:N", title="Date"),
-                alt.Tooltip("minutes:Q", title="Durée (min)", format=".0f"),
-            ],
-        )
-        .properties(
-            title=alt.TitleParams(
-                text="Calendrier d'entraînement",
-                color="#F1F5F9",
-                fontSize=15,
-                anchor="start",
-            ),
-            height=250,
-            background="transparent",
-        )
-        .configure_view(strokeWidth=0)
-    )
+                )
+            st.rerun()
 
 
-def _build_sport_breakdown_chart(sessions: list[Session]) -> alt.Chart:
-    """Build an Altair bar chart of total minutes per sport using ACTIVITY_COLORS."""
-    totals_by_sport = {activity: 0.0 for activity in ACTIVITIES}
-    for session in sessions:
-        if session.activity in totals_by_sport:
-            totals_by_sport[session.activity] += session.duration_min
-
-    sport_df = pd.DataFrame(
-        [
-            {"activity": activity, "minutes": round(minutes, 1)}
-            for activity, minutes in totals_by_sport.items()
-        ]
-    )
-
+def _build_sparkline(values: list[float], color: str) -> alt.Chart:
+    """Build a minimal Altair line sparkline with no axes and no grid."""
+    df = pd.DataFrame({"idx": list(range(len(values))), "val": values})
     return (
-        alt.Chart(sport_df)
-        .mark_bar(cornerRadiusTopRight=6, cornerRadiusBottomRight=6)
+        alt.Chart(df)
+        .mark_line(color=color, strokeWidth=2)
         .encode(
-            y=alt.Y(
-                "activity:N",
-                sort=ACTIVITIES,
-                title="Activité",
-                axis=alt.Axis(
-                    labelColor="#E2E8F0",
-                    titleColor="#94A3B8",
-                    grid=False,
-                    domain=False,
-                    ticks=False,
-                ),
-            ),
-            x=alt.X(
-                "minutes:Q",
-                title="Durée cumulée (min)",
-                axis=alt.Axis(
-                    labelColor="#94A3B8",
-                    titleColor="#94A3B8",
-                    grid=False,
-                    domain=False,
-                    ticks=False,
-                ),
-            ),
-            color=alt.Color(
-                "activity:N",
-                scale=alt.Scale(
-                    domain=list(ACTIVITY_COLORS.keys()),
-                    range=list(ACTIVITY_COLORS.values()),
-                ),
-                legend=None,
-            ),
-            tooltip=[
-                alt.Tooltip("activity:N", title="Activité"),
-                alt.Tooltip("minutes:Q", title="Durée (min)", format=".0f"),
-            ],
+            x=alt.X("idx:Q", axis=None),
+            y=alt.Y("val:Q", axis=None, scale=alt.Scale(zero=False)),
         )
-        .properties(
-            title=alt.TitleParams(
-                text="Répartition par sport",
-                color="#F1F5F9",
-                fontSize=15,
-                anchor="start",
-            ),
-            height=220,
-            background="transparent",
-        )
+        .properties(height=42, background="transparent")
         .configure_view(strokeWidth=0)
     )
 
 
-def _build_weekly_trend_chart(
+def _compute_weekly_metric_series(
     sessions: list[Session],
-    reference_date_iso: str,
-) -> alt.Chart:
-    """Build an Altair stacked bar chart of weekly minutes colored by sport."""
-    start_date = min(s.date for s in sessions)
-    end_date = max(reference_date_iso, max(s.date for s in sessions))
-    all_weeks = list(
-        weekly_series_with_gaps(sessions, start_date=start_date, end_date=end_date).keys()
+    start_iso: str,
+    end_iso: str,
+) -> tuple[list[float], list[float], list[float], list[float]]:
+    """Compute weekly series for count, duration, distance, and mean speed."""
+    week_keys = list(
+        weekly_series_with_gaps(sessions, start_date=start_iso, end_date=end_iso).keys()
     )
-
-    week_sport: dict[tuple[str, str], float] = {}
+    grouped: dict[str, list[Session]] = {w: [] for w in week_keys}
     for session in sessions:
-        key = (iso_week_key(session.date), session.activity)
-        week_sport[key] = week_sport.get(key, 0.0) + session.duration_min
+        key = iso_week_key(session.date)
+        if key in grouped:
+            grouped[key].append(session)
 
+    counts: list[float] = []
+    durations: list[float] = []
+    distances: list[float] = []
+    speeds: list[float] = []
+
+    for week in week_keys:
+        wk_sessions = grouped[week]
+        counts.append(float(len(wk_sessions)))
+        durations.append(cumulative_duration(wk_sessions))
+        distances.append(sum(s.distance_km for s in wk_sessions))
+        wk_speeds = [spd for s in wk_sessions if (spd := speed_kmh(s)) is not None]
+        speeds.append(sum(wk_speeds) / len(wk_speeds) if wk_speeds else 0.0)
+
+    return counts, durations, distances, speeds
+
+
+def _trend_from_series(values: list[float]) -> tuple[str, str]:
+    """Return formatted percentage trend and direction from the last 2 points."""
+    if len(values) < 2:
+        return "—", "neutral"
+    prev_val, curr_val = values[-2], values[-1]
+    if prev_val == 0:
+        if curr_val == 0:
+            return "0 %", "neutral"
+        return "+100 %", "up"
+    pct = ((curr_val - prev_val) / prev_val) * 100.0
+    if pct > 0:
+        return f"+{pct:.0f} %", "up"
+    if pct < 0:
+        return f"{pct:.0f} %", "down"
+    return "0 %", "neutral"
+
+
+def _build_timeline_chart(sessions: list[Session]) -> alt.Chart:
+    """Build an Altair timeline chart (dates x athletes) colored by sport."""
     rows = [
         {
-            "week": week,
-            "activity": activity,
-            "minutes": round(week_sport.get((week, activity), 0.0), 1),
+            "date": s.date,
+            "athlete": s.athlete,
+            "activity": s.activity,
+            "duration_hm": format_duration_hm(s.duration_min),
+            "distance_km": round(s.distance_km, 2),
         }
-        for week in all_weeks
-        for activity in ACTIVITIES
+        for s in sessions
     ]
-    trend_df = pd.DataFrame(rows)
+    df = pd.DataFrame(rows)
 
     return (
-        alt.Chart(trend_df)
-        .mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3)
+        alt.Chart(df)
+        .mark_circle(size=110, opacity=0.92)
         .encode(
             x=alt.X(
-                "week:N",
-                sort=all_weeks,
-                title="Semaine ISO",
+                "date:T",
+                title="Date",
                 axis=alt.Axis(
-                    labelColor="#94A3B8",
-                    titleColor="#94A3B8",
-                    labelAngle=-35,
-                    grid=False,
-                    domain=False,
-                    ticks=False,
+                    labelColor="#9CA3AF",
+                    titleColor="#9CA3AF",
+                    gridColor="#2A2A3A",
+                    gridOpacity=0.35,
+                    domainColor="#2A2A3A",
                 ),
             ),
             y=alt.Y(
-                "minutes:Q",
-                title="Durée (min)",
+                "athlete:N",
+                title="Sportif",
                 axis=alt.Axis(
-                    labelColor="#94A3B8",
-                    titleColor="#94A3B8",
+                    labelColor="#E5E7EB",
+                    titleColor="#9CA3AF",
                     grid=False,
-                    domain=False,
-                    ticks=False,
+                    domainColor="#2A2A3A",
                 ),
             ),
             color=alt.Color(
@@ -437,25 +285,226 @@ def _build_weekly_trend_chart(
                     range=list(ACTIVITY_COLORS.values()),
                 ),
                 legend=alt.Legend(
-                    titleColor="#94A3B8",
-                    labelColor="#E2E8F0",
-                    orient="bottom",
+                    orient="top",
+                    titleColor="#9CA3AF",
+                    labelColor="#E5E7EB",
                 ),
             ),
             tooltip=[
-                alt.Tooltip("week:N", title="Semaine"),
+                alt.Tooltip("athlete:N", title="Sportif"),
+                alt.Tooltip("date:T", title="Date"),
+                alt.Tooltip("activity:N", title="Activité"),
+                alt.Tooltip("duration_hm:N", title="Durée"),
+                alt.Tooltip("distance_km:Q", title="Distance (km)", format=".2f"),
+            ],
+        )
+        .properties(
+            title=alt.TitleParams(
+                text="Chronologie des séances",
+                color="#E5E7EB",
+                fontSize=15,
+                anchor="start",
+            ),
+            height=290,
+            background="transparent",
+        )
+        .configure_view(strokeWidth=0)
+    )
+
+
+def _find_ml_speed_outliers(sessions: list[Session]) -> list[tuple[Session, float, float]]:
+    """Flag per-activity speed outliers (|z| > 2.5) without mixing sports."""
+    outliers: list[tuple[Session, float, float]] = []
+    for activity in ACTIVITIES:
+        act_pairs = [
+            (s, spd)
+            for s in sessions
+            if s.activity == activity and (spd := speed_kmh(s)) is not None
+        ]
+        if len(act_pairs) < 5:
+            continue
+        speeds = [spd for _, spd in act_pairs]
+        mean_spd = sum(speeds) / len(speeds)
+        variance = sum((x - mean_spd) ** 2 for x in speeds) / len(speeds)
+        std_spd = math.sqrt(variance)
+        if std_spd <= 0:
+            continue
+        for session, spd in act_pairs:
+            z_score = (spd - mean_spd) / std_spd
+            if abs(z_score) > 2.5:
+                outliers.append((session, spd, z_score))
+    return outliers
+
+
+def _build_speed_over_time_chart(sessions: list[Session]) -> alt.Chart:
+    """Build an Altair faceted line chart of speed over time per activity."""
+    rows = []
+    for s in sorted(sessions, key=lambda item: item.date):
+        spd = speed_kmh(s)
+        if spd is not None:
+            rows.append(
+                {
+                    "date": s.date,
+                    "activity": s.activity,
+                    "athlete": s.athlete,
+                    "speed_kmh": round(spd, 2),
+                }
+            )
+    df = pd.DataFrame(rows)
+
+    return (
+        alt.Chart(df)
+        .mark_line(point=True, strokeWidth=2.5)
+        .encode(
+            x=alt.X(
+                "date:T",
+                title="Date",
+                axis=alt.Axis(
+                    labelColor="#9CA3AF",
+                    titleColor="#9CA3AF",
+                    gridColor="#2A2A3A",
+                    gridOpacity=0.3,
+                    domainColor="#2A2A3A",
+                ),
+            ),
+            y=alt.Y(
+                "speed_kmh:Q",
+                title="Vitesse (km/h)",
+                axis=alt.Axis(
+                    labelColor="#9CA3AF",
+                    titleColor="#9CA3AF",
+                    gridColor="#2A2A3A",
+                    gridOpacity=0.3,
+                    domainColor="#2A2A3A",
+                ),
+            ),
+            color=alt.Color(
+                "activity:N",
+                title="Sport",
+                scale=alt.Scale(
+                    domain=list(ACTIVITY_COLORS.keys()),
+                    range=list(ACTIVITY_COLORS.values()),
+                ),
+                legend=alt.Legend(
+                    orient="top",
+                    titleColor="#9CA3AF",
+                    labelColor="#E5E7EB",
+                ),
+            ),
+            tooltip=[
+                alt.Tooltip("athlete:N", title="Sportif"),
+                alt.Tooltip("date:T", title="Date"),
                 alt.Tooltip("activity:N", title="Sport"),
+                alt.Tooltip("speed_kmh:Q", title="Vitesse (km/h)", format=".2f"),
+            ],
+        )
+        .properties(width=360, height=200)
+        .facet(
+            row=alt.Row(
+                "activity:N",
+                title=None,
+                header=alt.Header(labelColor="#E5E7EB", labelFontSize=13),
+            )
+        )
+        .resolve_scale(y="independent")
+        .properties(
+            title=alt.TitleParams(
+                text="Évolution de la vitesse par sport",
+                color="#E5E7EB",
+                fontSize=15,
+                anchor="start",
+            ),
+            background="transparent",
+        )
+        .configure_view(strokeWidth=0)
+    )
+
+
+def _build_week_comparison_chart(
+    sessions: list[Session],
+    reference_date_iso: str,
+) -> alt.Chart:
+    """Build a grouped bar chart comparing this week vs previous week per activity."""
+    prev_week, curr_week = last_two_iso_weeks(reference_date_iso)
+    totals: dict[tuple[str, str], float] = {}
+    for session in sessions:
+        wk = iso_week_key(session.date)
+        if wk in (prev_week, curr_week):
+            key = (session.activity, wk)
+            totals[key] = totals.get(key, 0.0) + session.duration_min
+
+    rows = []
+    for activity in ACTIVITIES:
+        rows.append(
+            {
+                "activity": activity,
+                "period": "Semaine précédente",
+                "minutes": round(totals.get((activity, prev_week), 0.0), 1),
+            }
+        )
+        rows.append(
+            {
+                "activity": activity,
+                "period": "Cette semaine",
+                "minutes": round(totals.get((activity, curr_week), 0.0), 1),
+            }
+        )
+    df = pd.DataFrame(rows)
+
+    return (
+        alt.Chart(df)
+        .mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4)
+        .encode(
+            x=alt.X(
+                "activity:N",
+                sort=ACTIVITIES,
+                title="Sport",
+                axis=alt.Axis(
+                    labelColor="#E5E7EB",
+                    titleColor="#9CA3AF",
+                    grid=False,
+                    domainColor="#2A2A3A",
+                ),
+            ),
+            xOffset=alt.XOffset("period:N"),
+            y=alt.Y(
+                "minutes:Q",
+                title="Durée (min)",
+                axis=alt.Axis(
+                    labelColor="#9CA3AF",
+                    titleColor="#9CA3AF",
+                    gridColor="#2A2A3A",
+                    gridOpacity=0.3,
+                    domainColor="#2A2A3A",
+                ),
+            ),
+            color=alt.Color(
+                "period:N",
+                title="Période",
+                scale=alt.Scale(
+                    domain=["Semaine précédente", "Cette semaine"],
+                    range=["#4B5563", ACCENT_VIOLET],
+                ),
+                legend=alt.Legend(
+                    orient="top",
+                    titleColor="#9CA3AF",
+                    labelColor="#E5E7EB",
+                ),
+            ),
+            tooltip=[
+                alt.Tooltip("activity:N", title="Sport"),
+                alt.Tooltip("period:N", title="Période"),
                 alt.Tooltip("minutes:Q", title="Durée (min)", format=".0f"),
             ],
         )
         .properties(
             title=alt.TitleParams(
-                text="Volume hebdomadaire par sport",
-                color="#F1F5F9",
+                text="Comparaison hebdomadaire par sport",
+                color="#E5E7EB",
                 fontSize=15,
                 anchor="start",
             ),
-            height=220,
+            height=290,
             background="transparent",
         )
         .configure_view(strokeWidth=0)
@@ -467,18 +516,117 @@ _init_state()
 all_sessions: list[Session] = st.session_state.sessions
 athletes = sorted({s.athlete for s in all_sessions})
 
-# Header: at most one icon in the title and none in the body
-with st.container(horizontal=True, vertical_alignment="center"):
-    st.title("SportTrack", icon=":material/directions_run:", anchor=False)
-    st.button("Recharger CSV", type="tertiary", on_click=_reload_from_disk)
+# Date bounds for filters
+if all_sessions:
+    min_date_obj = date.fromisoformat(min(s.date for s in all_sessions))
+    max_date_obj = date.fromisoformat(max(s.date for s in all_sessions))
+else:
+    min_date_obj = date.today()
+    max_date_obj = date.today()
 
-st.markdown(
-    '<p class="st-subtitle">Suivi des performances sportives</p>',
-    unsafe_allow_html=True,
-)
+# Sidebar navigation and filters
+with st.sidebar:
+    st.markdown('<div class="sidebar-brand">SportTrack</div>', unsafe_allow_html=True)
+    current_page = st.radio(
+        "Navigation",
+        options=NAV_ITEMS,
+        key="nav_page",
+    )
+
+    st.divider()
+
+    athlete_options = ["Tous"] + athletes
+    selected_athlete = st.selectbox(
+        "Athlète",
+        options=athlete_options,
+        index=0,
+        key="filter_athlete",
+    )
+
+    selected_activities = st.multiselect(
+        "Activités",
+        options=ACTIVITIES,
+        default=ACTIVITIES,
+        key="filter_activities",
+    )
+
+    date_selection = st.date_input(
+        "Plage de dates",
+        value=(min_date_obj, max_date_obj),
+        min_value=min_date_obj,
+        max_value=max_date_obj,
+        key="filter_dates",
+    )
+    if isinstance(date_selection, tuple) and len(date_selection) == 2:
+        filter_start, filter_end = date_selection
+    elif isinstance(date_selection, tuple) and len(date_selection) == 1:
+        filter_start = filter_end = date_selection[0]
+    else:
+        filter_start = filter_end = date_selection
+
+    filter_start_iso = filter_start.isoformat()
+    filter_end_iso = filter_end.isoformat()
+
+    weekly_goal_min = int(
+        st.number_input(
+            "Objectif hebdomadaire (min)",
+            min_value=15,
+            max_value=2400,
+            step=15,
+            key="weekly_goal_min",
+        )
+    )
+
+    # Filter sessions for sidebar goal progress
+    athlete_scoped = [
+        s
+        for s in all_sessions
+        if selected_athlete == "Tous" or s.athlete == selected_athlete
+    ]
+    goal_status = weekly_goal_status(
+        athlete_scoped,
+        goal_min=float(weekly_goal_min),
+        reference_date=filter_end_iso,
+    )
+    st.markdown(
+        f"""
+        <div class="sidebar-goal-card">
+            <div class="sidebar-goal-title">Objectif hebdomadaire ({goal_status.week})</div>
+            <div class="sidebar-goal-value">{format_duration_hm(goal_status.done_min)} / {format_duration_hm(goal_status.goal_min)} ({goal_status.progress_pct:.0f} %)</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    st.progress(min(1.0, goal_status.progress_pct / 100.0))
+
+# Apply filters
+filtered_indexed: list[tuple[int, Session]] = [
+    (idx, s)
+    for idx, s in enumerate(all_sessions)
+    if (selected_athlete == "Tous" or s.athlete == selected_athlete)
+    and (s.activity in selected_activities)
+    and (filter_start_iso <= s.date <= filter_end_iso)
+]
+filtered_sessions = [s for _, s in filtered_indexed]
+
+# Top bar
+top_left, top_right = st.columns([4, 1], vertical_alignment="center")
+with top_left:
+    heading_text = (
+        "Bonjour, suivi de la semaine"
+        if current_page == "Tableau de bord"
+        else current_page
+    )
+    st.title(heading_text, anchor=False)
+    st.caption(f"Période du {filter_start_iso} au {filter_end_iso}")
+
+with top_right:
+    if st.button("Ajouter une séance", type="primary", width="stretch"):
+        default_ath = "" if selected_athlete == "Tous" else selected_athlete
+        _open_add_dialog(default_ath, filter_end)
 
 if st.session_state.load_error:
-    st.error(st.session_state.load_error, title="Impossible de charger le fichier CSV")
+    st.error(st.session_state.load_error, title="Erreur de chargement CSV")
 
 if st.session_state.action_feedback:
     level, message = st.session_state.action_feedback
@@ -490,258 +638,196 @@ if st.session_state.action_feedback:
         st.info(message)
     st.session_state.action_feedback = None
 
-# Sidebar controls
-with st.sidebar:
-    st.header("Filtres et objectif", anchor=False)
-    if athletes:
-        default_athlete = (
-            st.session_state.selected_athlete
-            if st.session_state.selected_athlete in athletes
-            else athletes[0]
+st.markdown('<div class="section-spacer"></div>', unsafe_allow_html=True)
+
+# ---------------------------------------------------------------------------
+# Page: Tableau de bord
+# ---------------------------------------------------------------------------
+if current_page == "Tableau de bord":
+    total_sessions = len(filtered_sessions)
+    total_min = cumulative_duration(filtered_sessions)
+    total_km = sum(s.distance_km for s in filtered_sessions)
+    valid_speeds = [spd for s in filtered_sessions if (spd := speed_kmh(s)) is not None]
+    avg_speed = sum(valid_speeds) / len(valid_speeds) if valid_speeds else None
+
+    if filtered_sessions:
+        cnt_series, dur_series, dist_series, spd_series = _compute_weekly_metric_series(
+            filtered_sessions, filter_start_iso, filter_end_iso
         )
-        selected_athlete = st.selectbox(
-            "Athlète",
-            options=athletes,
-            index=athletes.index(default_athlete),
-            key="athlete_picker",
-        )
-        st.session_state.selected_athlete = selected_athlete
     else:
-        selected_athlete = None
-        st.info("Aucune séance chargée. Ajoutez une séance dans l'onglet Séances.")
+        cnt_series, dur_series, dist_series, spd_series = [], [], [], []
 
-    latest_iso = max((s.date for s in all_sessions), default=date.today().isoformat())
-    ref_date_obj = st.date_input(
-        "Date de référence (semaine ISO)",
-        value=date.fromisoformat(latest_iso),
-        help=(
-            "Les deux dernières semaines ISO et l'objectif hebdomadaire sont "
-            "calculés par rapport à cette date."
-        ),
-        key="reference_date",
-    )
-    reference_date_iso = ref_date_obj.isoformat()
+    cnt_trend, cnt_dir = _trend_from_series(cnt_series)
+    dur_trend, dur_dir = _trend_from_series(dur_series)
+    dist_trend, dist_dir = _trend_from_series(dist_series)
+    spd_trend, spd_dir = _trend_from_series(spd_series)
 
-    weekly_goal_min = int(
-        st.number_input(
-            "Objectif hebdomadaire (minutes)",
-            min_value=15,
-            max_value=2400,
-            step=15,
-            key="weekly_goal_min",
-            help="Stocké en minutes ; affiché au format h:mm sur le tableau de bord.",
-        )
-    )
-    st.caption(f"Cible hebdomadaire : **{format_duration_hm(weekly_goal_min)}** (h:mm)")
+    k1, k2, k3, k4 = st.columns(4, gap="medium")
+    with k1:
+        kpi_card("Séances", str(total_sessions), cnt_trend, cnt_dir)
+        if len(cnt_series) >= 2:
+            st.altair_chart(_build_sparkline(cnt_series, ACCENT_VIOLET), width="stretch")
+    with k2:
+        kpi_card("Durée totale", format_duration_hm(total_min), dur_trend, dur_dir)
+        if len(dur_series) >= 2:
+            st.altair_chart(_build_sparkline(dur_series, "#06B6D4"), width="stretch")
+    with k3:
+        kpi_card("Distance", f"{total_km:.1f} km", dist_trend, dist_dir)
+        if len(dist_series) >= 2:
+            st.altair_chart(_build_sparkline(dist_series, "#34D399"), width="stretch")
+    with k4:
+        spd_val = f"{avg_speed:.1f} km/h" if avg_speed is not None else "—"
+        kpi_card("Vitesse moyenne", spd_val, spd_trend, spd_dir)
+        if len(spd_series) >= 2:
+            st.altair_chart(_build_sparkline(spd_series, "#F97316"), width="stretch")
 
-    st.divider()
-    st.caption(f"Règles de cohérence : `{RULES_DOC_PATH}`")
+    st.markdown('<div class="section-spacer"></div>', unsafe_allow_html=True)
 
-athlete_indexed: list[tuple[int, Session]] = [
-    (idx, s) for idx, s in enumerate(all_sessions) if s.athlete == selected_athlete
-]
-athlete_sessions = [s for _, s in athlete_indexed]
-
-tab_dashboard, tab_sessions, tab_report = st.tabs(
-    ["Tableau de bord", "Séances", "Rapport PDF"]
-)
-
-with tab_dashboard:
-    if selected_athlete is None:
-        st.info("Sélectionnez ou ajoutez un athlète pour afficher le tableau de bord.")
-    else:
-        render_sport_legend()
-
-        total_min = cumulative_duration(athlete_sessions)
-        total_distance = sum(s.distance_km for s in athlete_sessions)
-        if athlete_sessions:
-            fav_sport = Counter(s.activity for s in athlete_sessions).most_common(1)[0][0]
-            fav_display = fav_sport.capitalize()
-            fav_accent = ACTIVITY_COLORS.get(fav_sport, DEFAULT_ACCENT)
+    # Two-column section: Dernières séances + Chronologie
+    col_recent, col_timeline = st.columns([1, 1.35], gap="large")
+    with col_recent:
+        st.subheader("Dernières séances", anchor=False)
+        recent_sessions = sorted(
+            filtered_sessions, key=lambda s: (s.date, s.athlete), reverse=True
+        )[:5]
+        if not recent_sessions:
+            st.write("Aucune séance")
         else:
-            fav_display = "—"
-            fav_accent = DEFAULT_ACCENT
-
-        # KPI row
-        col1, col2, col3, col4 = st.columns(4)
-        with col1:
-            kpi_card("Séances", str(len(athlete_sessions)), "#06B6D4")
-        with col2:
-            kpi_card("Durée totale", format_duration_hm(total_min), "#38BDF8")
-        with col3:
-            kpi_card("Distance totale", f"{total_distance:.1f} km", "#10B981")
-        with col4:
-            kpi_card("Sport favori", fav_display, fav_accent)
-
-        # Weekly goal ring & training heatmap
-        goal_status = weekly_goal_status(
-            athlete_sessions,
-            goal_min=float(weekly_goal_min),
-            reference_date=reference_date_iso,
-        )
-        has_week_sessions = any(
-            iso_week_key(s.date) == goal_status.week for s in athlete_sessions
-        )
-
-        ring_col, heat_col = st.columns([1, 2], gap="medium")
-        with ring_col:
-            ring_chart = _build_goal_ring_chart(
-                done_min=goal_status.done_min,
-                goal_min=goal_status.goal_min,
-                progress_pct=goal_status.progress_pct,
-                has_week_sessions=has_week_sessions,
-            )
-            st.altair_chart(ring_chart, width="stretch")
-
-        with heat_col:
-            if athlete_sessions:
-                heatmap_chart = _build_heatmap_chart(
-                    athlete_sessions,
-                    reference_date_iso=reference_date_iso,
-                )
-                st.altair_chart(heatmap_chart, width="stretch")
-            else:
-                st.info("Aucune séance enregistrée pour générer le calendrier.")
-
-        # Weekly trend & sport breakdown
-        if athlete_sessions:
-            trend_col, sport_col = st.columns([2, 1], gap="medium")
-            with trend_col:
-                st.altair_chart(
-                    _build_weekly_trend_chart(athlete_sessions, reference_date_iso),
-                    width="stretch",
-                )
-            with sport_col:
-                st.altair_chart(
-                    _build_sport_breakdown_chart(athlete_sessions),
-                    width="stretch",
+            for session in recent_sessions:
+                is_clean = len(check_session(session)) == 0
+                render_session_row(
+                    athlete=session.athlete,
+                    date_iso=session.date,
+                    activity=session.activity,
+                    duration_hm=format_duration_hm(session.duration_min),
+                    is_consistent=is_clean,
+                    dot_color=ACTIVITY_COLORS.get(session.activity, ACCENT_VIOLET),
                 )
 
-            # Progression per activity (never compare speed across different activities)
-            st.subheader("Progression par sport", anchor=False)
-            st.caption(
-                "La progression de vitesse est calculée strictement au sein de chaque sport."
-            )
-            prog_cols = st.columns(len(ACTIVITIES))
-            for col, activity in zip(prog_cols, ACTIVITIES):
-                act_sessions = sorted(
-                    (s for s in athlete_sessions if s.activity == activity),
-                    key=lambda s: s.date,
-                )
-                pct = progress_per_activity(athlete_sessions, activity)
-                latest_spd = speed_kmh(act_sessions[-1]) if act_sessions else None
-                if latest_spd is not None and pct is not None:
-                    card_val = f"{latest_spd:.1f} km/h ({pct:+.1f}%)"
-                elif latest_spd is not None:
-                    card_val = f"{latest_spd:.1f} km/h"
-                else:
-                    card_val = "Aucune donnée"
-                with col:
-                    kpi_card(
-                        activity.upper(),
-                        card_val,
-                        ACTIVITY_COLORS.get(activity, DEFAULT_ACCENT),
-                    )
+    with col_timeline:
+        st.subheader("Chronologie", anchor=False)
+        if not filtered_sessions:
+            st.write("Aucune séance")
+        else:
+            st.altair_chart(_build_timeline_chart(filtered_sessions), width="stretch")
 
-            comparison = compare_last_two_weeks(
-                athlete_sessions,
-                reference_date=reference_date_iso,
-            )
-            delta_prefix = "+" if comparison.delta_min >= 0 else ""
-            delta_pct_str = (
-                f" ({comparison.delta_pct:+.0f}%)"
-                if comparison.delta_pct is not None
-                else ""
-            )
-            st.caption(
-                f"Comparaison des 2 dernières semaines ISO : "
-                f"{comparison.previous_week} ({format_duration_hm(comparison.previous_total_min)}) → "
-                f"{comparison.current_week} ({format_duration_hm(comparison.current_total_min)}), "
-                f"écart {delta_prefix}{format_duration_hm(comparison.delta_min)}{delta_pct_str}."
-            )
+    st.markdown('<div class="section-spacer"></div>', unsafe_allow_html=True)
 
-with tab_sessions:
-    if selected_athlete is not None:
-        athlete_flags = find_suspicious_sessions(athlete_sessions)
-        st.subheader("Contrôles de cohérence", anchor=False)
-        if athlete_flags:
-            st.warning(
-                f"{len(athlete_flags)} anomalie(s) détectée(s) pour {selected_athlete}. "
-                f"Consultez `{RULES_DOC_PATH}` pour les seuils.",
-                title="Séances suspectes détectées",
+    # Full-width section: Résumé par sportif
+    st.subheader("Résumé par sportif", anchor=False)
+    summary_athletes = sorted({s.athlete for s in filtered_sessions})
+    if not summary_athletes:
+        st.write("Aucune séance")
+    else:
+        summary_rows = []
+        for ath in summary_athletes:
+            ath_sessions = [s for s in filtered_sessions if s.athlete == ath]
+            ath_dur = cumulative_duration(ath_sessions)
+            ath_km = sum(s.distance_km for s in ath_sessions)
+            ath_goal = weekly_goal_status(
+                ath_sessions,
+                goal_min=float(weekly_goal_min),
+                reference_date=filter_end_iso,
             )
-            flag_rows = [
+            summary_rows.append(
                 {
-                    "Règle": f"{flag.rule_id} ({flag.rule_name})",
-                    "Date": flag.session.date,
-                    "Activité": flag.session.activity,
-                    "Durée (h:mm)": format_duration_hm(flag.session.duration_min),
-                    "Distance (km)": round(flag.session.distance_km, 2),
-                    "Motif": flag.reason,
+                    "Sportif": ath,
+                    "Séances": len(ath_sessions),
+                    "Durée": format_duration_hm(ath_dur),
+                    "Distance": round(ath_km, 2),
+                    "Objectif": f"{format_duration_hm(ath_goal.done_min)} / {format_duration_hm(ath_goal.goal_min)}",
+                    "Progression": min(100, int(round(ath_goal.progress_pct))),
                 }
-                for flag in athlete_flags
-            ]
-            st.dataframe(pd.DataFrame(flag_rows), hide_index=True)
-        else:
-            st.success(
-                f"Les {len(athlete_sessions)} séances de {selected_athlete} respectent "
-                f"toutes les règles de cohérence.",
-                title="Aucune anomalie",
             )
+        st.dataframe(
+            pd.DataFrame(summary_rows),
+            hide_index=True,
+            width="stretch",
+            column_config={
+                "Distance": st.column_config.NumberColumn(format="%.2f km"),
+                "Progression": st.column_config.ProgressColumn(
+                    "Progression",
+                    min_value=0,
+                    max_value=100,
+                    format="%d %%",
+                ),
+            },
+        )
 
-        all_flags = find_suspicious_sessions(all_sessions)
-        if len(all_flags) > len(athlete_flags):
-            with st.expander(f"Toutes les anomalies ({len(all_flags)} au total)"):
-                st.dataframe(
-                    pd.DataFrame(
-                        [
-                            {
-                                "Athlète": f.session.athlete,
-                                "Règle": f"{f.rule_id} ({f.rule_name})",
-                                "Date": f.session.date,
-                                "Activité": f.session.activity,
-                                "Durée (h:mm)": format_duration_hm(f.session.duration_min),
-                                "Distance (km)": round(f.session.distance_km, 2),
-                                "Motif": f.reason,
-                            }
-                            for f in all_flags
-                        ]
-                    ),
-                    hide_index=True,
+    st.markdown('<div class="section-spacer"></div>', unsafe_allow_html=True)
+
+    # Full-width section: Alertes
+    st.subheader("Alertes", anchor=False)
+    alert_left, alert_right = st.columns(2, gap="large")
+    with alert_left:
+        st.markdown("**Règles**")
+        st.info(
+            f"Vérification des seuils métier définis dans `{RULES_DOC_PATH}` "
+            "(durée, distance et vitesse maximale par sport)."
+        )
+        rule_flags = find_suspicious_sessions(filtered_sessions)
+        if not rule_flags:
+            st.write("Aucune alerte")
+        else:
+            for flag in rule_flags:
+                st.warning(
+                    f"{flag.session.athlete} · {flag.session.date} · "
+                    f"{flag.session.activity} ({flag.rule_id}) : {flag.reason}"
                 )
 
-        st.subheader(f"Historique des séances — {selected_athlete}", anchor=False)
+    with alert_right:
+        st.markdown("**Modèle ML**")
+        st.info(
+            "Détection statistique d'anomalies de vitesse (écart > 2,5 écarts-types) "
+            "calculée séparément pour chaque sport."
+        )
+        ml_outliers = _find_ml_speed_outliers(filtered_sessions)
+        if not ml_outliers:
+            st.write("Aucune alerte")
+        else:
+            for session, spd, z_score in ml_outliers:
+                st.warning(
+                    f"{session.athlete} · {session.date} · {session.activity} : "
+                    f"vitesse {spd:.1f} km/h (z = {z_score:+.2f})."
+                )
+
+# ---------------------------------------------------------------------------
+# Page: Séances
+# ---------------------------------------------------------------------------
+elif current_page == "Séances":
+    st.subheader("Liste des séances", anchor=False)
+    if not filtered_sessions:
+        st.write("Aucune séance")
+    else:
         table_rows = []
         for _, session in sorted(
-            athlete_indexed, key=lambda pair: pair[1].date, reverse=True
+            filtered_indexed, key=lambda pair: pair[1].date, reverse=True
         ):
             row_flags = check_session(session)
             spd = speed_kmh(session)
             table_rows.append(
                 {
+                    "Sportif": session.athlete,
                     "Date": session.date,
                     "Semaine ISO": iso_week_key(session.date),
                     "Activité": session.activity,
-                    "Durée (h:mm)": format_duration_hm(session.duration_min),
-                    "Distance (km)": round(session.distance_km, 2),
-                    "Vitesse (km/h)": round(spd, 2) if spd is not None else None,
-                    "Statut": (
-                        "Signalée : " + ", ".join(f.rule_id for f in row_flags)
-                        if row_flags
-                        else "OK"
-                    ),
+                    "Durée": format_duration_hm(session.duration_min),
+                    "Distance": round(session.distance_km, 2),
+                    "Vitesse": round(spd, 2) if spd is not None else None,
+                    "Statut": "À vérifier" if row_flags else "Cohérente",
                 }
             )
         st.dataframe(
             pd.DataFrame(table_rows),
             hide_index=True,
+            width="stretch",
             column_config={
-                "Distance (km)": st.column_config.NumberColumn(format="%.2f km"),
-                "Vitesse (km/h)": st.column_config.NumberColumn(format="%.2f km/h"),
+                "Distance": st.column_config.NumberColumn(format="%.2f km"),
+                "Vitesse": st.column_config.NumberColumn(format="%.2f km/h"),
             },
         )
 
-    # Manage sessions: Add / Edit / Delete
+    st.markdown('<div class="section-spacer"></div>', unsafe_allow_html=True)
     st.subheader("Gérer les séances", anchor=False)
     manage_action = st.segmented_control(
         "Action",
@@ -756,11 +842,11 @@ with tab_sessions:
             c1, c2, c3 = st.columns(3)
             with c1:
                 add_athlete = st.text_input(
-                    "Nom de l'athlète",
-                    value=selected_athlete or "",
+                    "Nom du sportif",
+                    value="" if selected_athlete == "Tous" else selected_athlete,
                     placeholder="ex. Ali",
                 )
-                add_date = st.date_input("Date de la séance", value=ref_date_obj)
+                add_date = st.date_input("Date de la séance", value=filter_end)
             with c2:
                 add_activity = st.selectbox("Activité", options=ACTIVITIES)
                 add_duration = st.number_input(
@@ -798,7 +884,6 @@ with tab_sessions:
                 flags = check_session(new_session)
                 save_sessions(updated, DEFAULT_SESSIONS_PATH)
                 st.session_state.sessions = updated
-                st.session_state.selected_athlete = new_session.athlete
                 if flags:
                     rules_txt = ", ".join(f"{f.rule_id}: {f.reason}" for f in flags)
                     st.session_state.action_feedback = (
@@ -816,11 +901,11 @@ with tab_sessions:
                 st.rerun()
 
     elif manage_action == "Modifier":
-        if not athlete_indexed:
-            st.info("Aucune séance disponible à modifier pour cet athlète.")
+        if not filtered_indexed:
+            st.info("Aucune séance disponible à modifier avec les filtres actuels.")
         else:
             ordered_pairs = sorted(
-                athlete_indexed, key=lambda pair: pair[1].date, reverse=True
+                filtered_indexed, key=lambda pair: pair[1].date, reverse=True
             )
             labels = [_session_label(idx, s) for idx, s in ordered_pairs]
             label_to_pair = dict(zip(labels, ordered_pairs))
@@ -834,7 +919,7 @@ with tab_sessions:
             with st.form(f"edit_session_form_{edit_idx}"):
                 c1, c2, c3 = st.columns(3)
                 with c1:
-                    edit_athlete = st.text_input("Nom de l'athlète", value=current.athlete)
+                    edit_athlete = st.text_input("Nom du sportif", value=current.athlete)
                     edit_date = st.date_input(
                         "Date de la séance",
                         value=date.fromisoformat(current.date),
@@ -886,11 +971,8 @@ with tab_sessions:
                     flags = check_session(edited_session)
                     save_sessions(updated, DEFAULT_SESSIONS_PATH)
                     st.session_state.sessions = updated
-                    st.session_state.selected_athlete = edited_session.athlete
                     if flags:
-                        rules_txt = ", ".join(
-                            f"{f.rule_id}: {f.reason}" for f in flags
-                        )
+                        rules_txt = ", ".join(f"{f.rule_id}: {f.reason}" for f in flags)
                         st.session_state.action_feedback = (
                             "warning",
                             f"Séance modifiée, mais signalée : {rules_txt}",
@@ -906,11 +988,11 @@ with tab_sessions:
                     st.rerun()
 
     elif manage_action == "Supprimer":
-        if not athlete_indexed:
-            st.info("Aucune séance disponible à supprimer pour cet athlète.")
+        if not filtered_indexed:
+            st.info("Aucune séance disponible à supprimer avec les filtres actuels.")
         else:
             ordered_pairs = sorted(
-                athlete_indexed, key=lambda pair: pair[1].date, reverse=True
+                filtered_indexed, key=lambda pair: pair[1].date, reverse=True
             )
             labels = [_session_label(idx, s) for idx, s in ordered_pairs]
             label_to_idx = {label: pair[0] for label, pair in zip(labels, ordered_pairs)}
@@ -945,54 +1027,64 @@ with tab_sessions:
             )
             st.button("Annuler", on_click=_cancel_delete)
 
-with tab_report:
-    if selected_athlete is None:
-        st.info("Sélectionnez un athlète pour générer un rapport PDF.")
+# ---------------------------------------------------------------------------
+# Page: Analyse
+# ---------------------------------------------------------------------------
+elif current_page == "Analyse":
+    if not filtered_sessions:
+        st.write("Aucune séance")
     else:
-        st.subheader("Rapport PDF individuel", anchor=False)
-        with st.container(border=True):
-            report_col_left, report_col_right = st.columns(
-                [3, 2], vertical_alignment="center"
-            )
-            with report_col_left:
-                st.write(
-                    f"Générer un rapport PDF pour **{selected_athlete}** incluant le "
-                    "résumé des indicateurs, la comparaison des 2 dernières semaines ISO, "
-                    "l'objectif hebdomadaire, les graphiques par sport et le journal des séances."
-                )
-                st.caption(f"Enregistré dans `{DEFAULT_REPORTS_DIR}/`")
-            with report_col_right:
-                with st.container(horizontal=True, vertical_alignment="center"):
-                    if st.button(
-                        "Générer le PDF",
-                        type="primary",
-                        key="generate_pdf_btn",
-                    ):
-                        with st.spinner(
-                            f"Création du rapport PDF pour {selected_athlete}..."
-                        ):
-                            report_path = generate_athlete_report(
-                                selected_athlete,
-                                all_sessions,
-                                goal_min=float(weekly_goal_min),
-                                reference_date=reference_date_iso,
-                                output_dir=DEFAULT_REPORTS_DIR,
-                            )
-                        st.session_state.generated_reports[selected_athlete] = str(
-                            report_path
-                        )
-                        st.success(f"Rapport enregistré : `{report_path}`.")
+        st.subheader("Vitesse dans le temps par sport", anchor=False)
+        st.caption("Chaque sport possède son propre axe afin de ne jamais mélanger les vitesses.")
+        st.altair_chart(_build_speed_over_time_chart(filtered_sessions), width="stretch")
 
-                    report_path_str = st.session_state.generated_reports.get(
-                        selected_athlete
+        st.markdown('<div class="section-spacer"></div>', unsafe_allow_html=True)
+        st.subheader("Comparaison des 2 dernières semaines", anchor=False)
+        st.altair_chart(
+            _build_week_comparison_chart(filtered_sessions, filter_end_iso),
+            width="stretch",
+        )
+
+# ---------------------------------------------------------------------------
+# Page: Rapport
+# ---------------------------------------------------------------------------
+elif current_page == "Rapport":
+    st.subheader("Export PDF par sportif", anchor=False)
+    if not athletes:
+        st.write("Aucune séance")
+    else:
+        target_athlete = (
+            selected_athlete
+            if selected_athlete != "Tous"
+            else st.selectbox("Choisir un sportif", options=athletes, key="report_athlete")
+        )
+        st.write(
+            f"Générer le rapport PDF individuel pour **{target_athlete}** "
+            f"(enregistré dans `{DEFAULT_REPORTS_DIR}/`)."
+        )
+        col_btn, col_dl = st.columns([1, 1])
+        with col_btn:
+            if st.button("Générer le PDF", type="primary", key="generate_pdf_btn"):
+                with st.spinner(f"Génération du rapport pour {target_athlete}..."):
+                    report_path = generate_athlete_report(
+                        target_athlete,
+                        all_sessions,
+                        goal_min=float(weekly_goal_min),
+                        reference_date=filter_end_iso,
+                        output_dir=DEFAULT_REPORTS_DIR,
                     )
-                    if report_path_str:
-                        report_file = Path(report_path_str)
-                        if report_file.exists():
-                            st.download_button(
-                                "Télécharger le PDF",
-                                data=report_file.read_bytes(),
-                                file_name=report_file.name,
-                                mime="application/pdf",
-                                key="download_pdf_btn",
-                            )
+                st.session_state.generated_reports[target_athlete] = str(report_path)
+                st.success(f"Rapport enregistré : `{report_path}`.")
+
+        with col_dl:
+            report_path_str = st.session_state.generated_reports.get(target_athlete)
+            if report_path_str:
+                report_file = Path(report_path_str)
+                if report_file.exists():
+                    st.download_button(
+                        "Télécharger le PDF",
+                        data=report_file.read_bytes(),
+                        file_name=report_file.name,
+                        mime="application/pdf",
+                        key="download_pdf_btn",
+                    )

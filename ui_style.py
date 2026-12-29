@@ -1,4 +1,4 @@
-"""Visual styling and reusable UI components for the SportTrack dashboard."""
+"""Visual styling and reusable UI helpers for the SportTrack dashboard."""
 
 import html
 
@@ -7,158 +7,270 @@ import streamlit as st
 ACTIVITY_COLORS: dict[str, str] = {
     "course": "#F97316",
     "vélo": "#06B6D4",
-    "natation": "#8B5CF6",
+    "natation": "#34D399",
 }
 
-DEFAULT_ACCENT = "#38BDF8"
+ACCENT_VIOLET = "#A78BFA"
 
 CSS: str = """
 <style>
-/* App background and base typography */
+/* Hide default Streamlit chrome */
+#MainMenu {visibility: hidden;}
+header[data-testid="stHeader"] {visibility: hidden; height: 0;}
+footer {visibility: hidden;}
+
+/* Base layout and typography */
 .stApp {
-    background-color: #0B1220;
-    color: #E2E8F0;
+    background-color: #0B0B12;
+    color: #E5E7EB;
 }
 
 [data-testid="stSidebar"] {
-    background-color: #0F172A;
-    border-right: 1px solid rgba(148, 163, 184, 0.12);
+    background-color: #14141F;
+    border-right: 1px solid #2A2A3A;
 }
 
 .block-container {
-    padding-top: 1.75rem;
+    padding-top: 1.5rem;
     padding-bottom: 2.5rem;
-    max-width: 1280px;
+    max-width: 1320px;
 }
 
-/* Headings */
 h1, h2, h3 {
-    color: #F1F5F9 !important;
+    color: #E5E7EB !important;
     letter-spacing: -0.02em;
 }
 
-.st-subtitle {
-    color: #94A3B8;
-    font-size: 0.98rem;
-    margin-top: -0.35rem;
-    margin-bottom: 1.25rem;
-}
-
-.section-heading {
-    color: #F1F5F9;
-    font-size: 1.12rem;
-    font-weight: 600;
-    margin: 0.25rem 0 0.75rem 0;
-}
-
-/* KPI cards */
-.kpi-card {
-    background: linear-gradient(145deg, #111C32 0%, #16233F 100%);
-    border: 1px solid rgba(148, 163, 184, 0.14);
-    border-radius: 14px;
-    padding: 1rem 1.15rem 0.95rem 1.15rem;
-    box-shadow: 0 10px 24px rgba(2, 6, 23, 0.45);
-    position: relative;
-    overflow: hidden;
+/* Sidebar branding and radio navigation */
+.sidebar-brand {
+    font-size: 1.25rem;
+    font-weight: 700;
+    color: #E5E7EB;
+    padding: 0.25rem 0 0.75rem 0;
+    border-bottom: 1px solid #2A2A3A;
     margin-bottom: 0.75rem;
-    min-width: 0;
+}
+
+[data-testid="stSidebar"] [data-testid="stRadio"] > label {
+    display: none;
+}
+
+[data-testid="stSidebar"] [data-testid="stRadio"] div[role="radiogroup"] {
+    gap: 0.3rem;
+}
+
+[data-testid="stSidebar"] [data-testid="stRadio"] div[role="radiogroup"] label {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 10px;
+    padding: 0.45rem 0.75rem;
+    margin: 0;
+    transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+[data-testid="stSidebar"] [data-testid="stRadio"] div[role="radiogroup"] label:hover {
+    background-color: #1B1B2A;
+    border-color: #2A2A3A;
+}
+
+[data-testid="stSidebar"] [data-testid="stRadio"] div[role="radiogroup"] label[data-checked="true"],
+[data-testid="stSidebar"] [data-testid="stRadio"] div[role="radiogroup"] label:has(input:checked) {
+    background-color: #1E1B2E;
+    border-color: #A78BFA;
+}
+
+[data-testid="stSidebar"] [data-testid="stRadio"] div[role="radiogroup"] label > div:first-child {
+    display: none;
+}
+
+/* Sidebar goal card */
+.sidebar-goal-card {
+    background-color: #0B0B12;
+    border: 1px solid #2A2A3A;
+    border-radius: 14px;
+    padding: 14px 16px;
+    margin-top: 0.75rem;
+    margin-bottom: 0.5rem;
+}
+
+.sidebar-goal-title {
+    font-size: 13px;
+    color: #9CA3AF;
+    margin-bottom: 4px;
+}
+
+.sidebar-goal-value {
+    font-size: 15px;
+    font-weight: 600;
+    color: #E5E7EB;
+    font-variant-numeric: tabular-nums;
+}
+
+/* Section spacing */
+.section-spacer {
+    height: 24px;
+}
+
+/* Cards: flat #14141F, 1px #2A2A3A border, 14px radius, 18px padding */
+.st-card {
+    background-color: #14141F;
+    border: 1px solid #2A2A3A;
+    border-radius: 14px;
+    padding: 18px;
+    margin-bottom: 12px;
 }
 
 .kpi-label {
-    font-size: 0.72rem;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-    color: #94A3B8;
-    margin-bottom: 0.45rem;
+    font-size: 13px;
+    font-weight: 500;
+    color: #9CA3AF;
+    margin-bottom: 6px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+}
+
+.kpi-value-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
 }
 
 .kpi-value {
-    font-size: clamp(1.3rem, 2.1vw, 1.85rem);
+    font-size: clamp(1.3rem, 2vw, 1.75rem);
     font-weight: 700;
-    color: #E2E8F0;
-    line-height: 1.2;
+    color: #E5E7EB;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.15;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
 }
 
-.kpi-bar {
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    height: 4px;
-}
-
-/* Sport legend badges */
-.sport-legend {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.5rem;
-    margin: 0.25rem 0 1rem 0;
-}
-
-.sport-badge {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.45rem;
-    padding: 0.28rem 0.7rem;
-    border-radius: 999px;
-    background: #111C32;
-    border: 1px solid rgba(148, 163, 184, 0.18);
-    font-size: 0.8rem;
+.kpi-trend-up {
+    font-size: 12px;
     font-weight: 600;
-    color: #E2E8F0;
-    text-transform: capitalize;
+    color: #34D399;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.kpi-trend-down {
+    font-size: 12px;
+    font-weight: 600;
+    color: #F87171;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.kpi-trend-neutral {
+    font-size: 12px;
+    font-weight: 600;
+    color: #9CA3AF;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+/* Task-style recent sessions list */
+.session-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 11px 14px;
+    background-color: #14141F;
+    border: 1px solid #2A2A3A;
+    border-radius: 12px;
+    margin-bottom: 8px;
+}
+
+.session-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
 }
 
 .sport-dot {
-    width: 8px;
-    height: 8px;
+    width: 10px;
+    height: 10px;
     border-radius: 50%;
-    display: inline-block;
+    flex-shrink: 0;
 }
 
-/* Clean panel styling */
-.panel-card {
-    background: linear-gradient(145deg, #111C32 0%, #16233F 100%);
-    border: 1px solid rgba(148, 163, 184, 0.14);
-    border-radius: 14px;
-    padding: 1rem 1.15rem;
-    box-shadow: 0 8px 20px rgba(2, 6, 23, 0.35);
-    margin-bottom: 0.75rem;
+.session-meta {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
 }
 
-.panel-title {
-    font-size: 0.95rem;
+.session-title {
+    font-size: 14px;
     font-weight: 600;
-    color: #F1F5F9;
-    margin-bottom: 0.2rem;
+    color: #E5E7EB;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
-.panel-sub {
-    font-size: 0.8rem;
-    color: #94A3B8;
-    margin-bottom: 0.6rem;
+.session-sub {
+    font-size: 12px;
+    color: #9CA3AF;
+    font-variant-numeric: tabular-nums;
 }
 
-/* Tabs refinement */
-[data-baseweb="tab-list"] {
-    gap: 0.5rem;
-    border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+.session-right {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
 }
 
-[data-baseweb="tab"] {
-    color: #94A3B8;
+.session-duration {
+    font-size: 13px;
     font-weight: 600;
+    color: #E5E7EB;
+    font-variant-numeric: tabular-nums;
 }
 
-[aria-selected="true"] {
-    color: #E2E8F0 !important;
+.status-badge-ok {
+    font-size: 11px;
+    font-weight: 600;
+    color: #34D399;
+    background-color: rgba(52, 211, 153, 0.12);
+    border: 1px solid rgba(52, 211, 153, 0.35);
+    padding: 2px 8px;
+    border-radius: 999px;
+    white-space: nowrap;
+}
+
+.status-badge-warn {
+    font-size: 11px;
+    font-weight: 600;
+    color: #FBBF24;
+    background-color: rgba(251, 191, 36, 0.12);
+    border: 1px solid rgba(251, 191, 36, 0.35);
+    padding: 2px 8px;
+    border-radius: 999px;
+    white-space: nowrap;
+}
+
+/* Initials avatar circle */
+.initials-circle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background-color: #1E1B2E;
+    border: 1px solid #A78BFA;
+    color: #E5E7EB;
+    font-size: 11px;
+    font-weight: 700;
+    flex-shrink: 0;
 }
 </style>
 """
@@ -169,38 +281,73 @@ def apply_style() -> None:
     st.markdown(CSS, unsafe_allow_html=True)
 
 
-def kpi_card(label: str, value: str, accent: str) -> None:
-    """Render a styled KPI card with a colored bottom accent bar.
+def kpi_card(
+    label: str,
+    value: str,
+    trend: str = "",
+    trend_direction: str = "neutral",
+) -> None:
+    """Render a flat dark KPI card with label, tabular value, and trend text.
 
     Args:
-        label: Short uppercase-styled metric label.
-        value: Formatted metric value to display prominently.
-        accent: Hex color string for the bottom accent bar.
+        label: Normal-case 13px muted label.
+        value: Primary metric value displayed in tabular numerals.
+        trend: Short trend string (e.g. "+12 %").
+        trend_direction: One of "up", "down", or "neutral".
     """
+    trend_cls = {
+        "up": "kpi-trend-up",
+        "down": "kpi-trend-down",
+    }.get(trend_direction, "kpi-trend-neutral")
+
     safe_label = html.escape(label)
     safe_value = html.escape(value)
-    safe_accent = html.escape(accent)
+    safe_trend = html.escape(trend)
+    trend_html = f'<span class="{trend_cls}">{safe_trend}</span>' if safe_trend else ""
+
     st.markdown(
         f"""
-        <div class="kpi-card">
+        <div class="st-card">
             <div class="kpi-label">{safe_label}</div>
-            <div class="kpi-value">{safe_value}</div>
-            <div class="kpi-bar" style="background-color: {safe_accent};"></div>
+            <div class="kpi-value-row">
+                <div class="kpi-value">{safe_value}</div>
+                {trend_html}
+            </div>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
 
-def render_sport_legend() -> None:
-    """Render a compact horizontal legend of sport accent badges."""
-    badges = "".join(
-        (
-            f'<span class="sport-badge">'
-            f'<span class="sport-dot" style="background-color: {html.escape(color)};"></span>'
-            f"{html.escape(activity)}"
-            f"</span>"
-        )
-        for activity, color in ACTIVITY_COLORS.items()
+def render_session_row(
+    athlete: str,
+    date_iso: str,
+    activity: str,
+    duration_hm: str,
+    is_consistent: bool,
+    dot_color: str,
+) -> None:
+    """Render one compact session row with sport dot, initials, and status badge."""
+    initials = "".join(part[0].upper() for part in athlete.split()[:2]) or "?"
+    badge_cls = "status-badge-ok" if is_consistent else "status-badge-warn"
+    badge_text = "Cohérente" if is_consistent else "À vérifier"
+
+    st.markdown(
+        f"""
+        <div class="session-row">
+            <div class="session-left">
+                <span class="sport-dot" style="background-color: {html.escape(dot_color)};"></span>
+                <span class="initials-circle">{html.escape(initials)}</span>
+                <div class="session-meta">
+                    <span class="session-title">{html.escape(activity.capitalize())} · {html.escape(athlete)}</span>
+                    <span class="session-sub">{html.escape(date_iso)}</span>
+                </div>
+            </div>
+            <div class="session-right">
+                <span class="session-duration">{html.escape(duration_hm)}</span>
+                <span class="{badge_cls}">{badge_text}</span>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
     )
-    st.markdown(f'<div class="sport-legend">{badges}</div>', unsafe_allow_html=True)
