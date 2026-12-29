@@ -239,7 +239,7 @@ def _trend_from_series(values: list[float]) -> tuple[str, str]:
     return "0 %", "neutral"
 
 
-def _build_timeline_chart(sessions: list[Session]) -> alt.LayerChart:
+def _build_timeline_chart(sessions: list[Session]) -> alt.Chart:
     """Build a swimlane Altair timeline (dates x athletes, sub-lanes per sport)."""
     rows = [
         {
@@ -254,13 +254,7 @@ def _build_timeline_chart(sessions: list[Session]) -> alt.LayerChart:
     ]
     df = pd.DataFrame(rows)
 
-    lanes = (
-        alt.Chart(df)
-        .mark_rule(color="#1F2D26", strokeWidth=1.5)
-        .encode(y=alt.Y("athlete:N", title="Sportif"))
-    )
-
-    points = (
+    return (
         alt.Chart(df)
         .mark_circle(opacity=0.92, stroke="#0B0F0D", strokeWidth=1.2)
         .encode(
@@ -285,7 +279,9 @@ def _build_timeline_chart(sessions: list[Session]) -> alt.LayerChart:
                     labelColor="#E5F2EA",
                     labelFontWeight="bold",
                     titleColor="#94A89D",
-                    grid=False,
+                    grid=True,
+                    gridColor="#1F2D26",
+                    gridWidth=1.5,
                     ticks=False,
                     domainColor="#1F2D26",
                 ),
@@ -318,10 +314,6 @@ def _build_timeline_chart(sessions: list[Session]) -> alt.LayerChart:
                 alt.Tooltip("distance_km:Q", title="Distance (km)", format=".2f"),
             ],
         )
-    )
-
-    return (
-        alt.layer(lanes, points)
         .properties(
             title=alt.TitleParams(
                 text="Chronologie des séances (taille = durée)",
@@ -333,7 +325,6 @@ def _build_timeline_chart(sessions: list[Session]) -> alt.LayerChart:
             background="transparent",
             padding={"top": 8, "bottom": 4, "left": 4, "right": 8},
         )
-        .properties(height=42, background="transparent")
         .configure_view(strokeWidth=0)
     )
 
