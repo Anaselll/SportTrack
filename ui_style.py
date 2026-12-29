@@ -16,17 +16,40 @@ ACCENT_GREEN = "#22C55E"
 
 CSS: str = """
 <style>
-/* Hide default Streamlit chrome while keeping sidebar toggle button visible */
-#MainMenu {visibility: hidden;}
-footer {visibility: hidden;}
+/* Hide default Streamlit menu/deploy chrome while keeping sidebar toggle visible across all browsers */
+#MainMenu,
+[data-testid="stMainMenu"],
+[data-testid="stAppDeployButton"],
+[data-testid="stDecoration"],
+[data-testid="stStatusWidget"],
+footer {
+    visibility: hidden !important;
+    display: none !important;
+}
+
 header[data-testid="stHeader"] {
     background: transparent !important;
     border-bottom: none !important;
+    visibility: visible !important;
+    pointer-events: none;
 }
-[data-testid="stToolbar"],
-[data-testid="stDecoration"],
-[data-testid="stStatusWidget"] {
-    display: none !important;
+
+header[data-testid="stHeader"] button,
+[data-testid="stToolbar"] {
+    pointer-events: auto;
+}
+
+[data-testid="stExpandSidebarButton"],
+[data-testid="stSidebarCollapsedControl"],
+[data-testid="collapsedControl"] {
+    visibility: visible !important;
+    display: inline-flex !important;
+    opacity: 1 !important;
+    z-index: 999999 !important;
+    color: #E5F2EA !important;
+    background-color: #121A16 !important;
+    border: 1px solid #1F2D26 !important;
+    border-radius: 8px !important;
 }
 
 /* Base layout and typography */
@@ -36,8 +59,10 @@ header[data-testid="stHeader"] {
 }
 
 [data-testid="stSidebar"] {
-    background-color: #121A16;
-    border-right: 1px solid #1F2D26;
+    background-color: #121A16 !important;
+    border-right: 1px solid #1F2D26 !important;
+    visibility: visible !important;
+    z-index: 999998 !important;
 }
 
 .block-container {
