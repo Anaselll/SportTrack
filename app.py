@@ -16,7 +16,13 @@ import streamlit as st
 
 from src.consistency import RULES_DOC_PATH, check_session, find_suspicious_sessions
 from src.metrics import cumulative_duration, speed_kmh
-from src.ml_anomaly import evaluate_on_injected, score_sessions
+from src.ml_isolation import (
+    DEFAULT_BASELINE_PATH,
+    DEFAULT_MODEL_PATH,
+    is_anomaly,
+    load_models,
+    score_session,
+)
 from src.models import ACTIVITIES, Session
 from src.report import DEFAULT_REPORTS_DIR, generate_athlete_report
 from src.storage import (
@@ -907,32 +913,31 @@ if current_page == "Tableau de bord":
 
     with alert_right:
         st.markdown("**Modèle ML**")
-        ml_results = score_sessions(filtered_sessions)
-        ml_flags = [r for r in ml_results if r.is_anomaly]
-
-        synthetic_injected = [
-            Session("Ali", "2026-12-20", "course", 20.0, 25.0),
-            Session("Sara", "2026-12-21", "vélo", 25.0, 60.0),
-            Session("Youssef", "2026-12-22", "natation", 15.0, 8.0),
-        ]
-        if filtered_sessions:
-            eval_metrics = evaluate_on_injected(filtered_sessions, synthetic_injected)
-            st.info(
-                f"IsolationForest par sport · Rappel sur anomalies injectées : "
-                f"{eval_metrics['recall'] * 100:.0f} % "
-                f"({eval_metrics['detected']}/{eval_metrics['total_injected']})."
-            )
-        else:
-            st.info("IsolationForest par sport · Aucune séance à évaluer.")
-
-        if not ml_flags:
+        st.info("IsolationForest entraîné sur la baseline normale (WHO).")
+        if not filtered_sessions:
             st.write("Aucune alerte")
         else:
-            for flag in ml_flags:
-                st.warning(
-                    f"{flag.session.athlete} · {flag.session.date} · "
-                    f"{flag.session.activity} : {flag.reason}"
-                )
+            ml_models = load_models(
+                path=DEFAULT_MODEL_PATH,
+                baseline_path=DEFAULT_BASELINE_PATH,
+            )
+            ml_flags: list[tuple[Session, float]] = []
+            for session in filtered_sessions:
+                if is_anomaly(ml_models, session):
+                    sc = score_session(ml_models, session)
+                    ml_flags.append((session, sc if sc is not None else 0.0))
+
+            if not ml_flags:
+                st.write("Aucune alerte")
+            else:
+                for session, sc in ml_flags:
+                    spd = speed_kmh(session)
+                    spd_txt = f"{spd:.1f} km/h" if spd is not None else "vitesse N/A"
+                    st.warning(
+                        f"{session.athlete} · {session.date} · {session.activity} : "
+                        f"{session.duration_min:.0f} min, {session.distance_km:.1f} km, "
+                        f"{spd_txt} (score = {sc:.3f})."
+                    )
 
 # ---------------------------------------------------------------------------
 # Page: Séances

@@ -32,13 +32,15 @@ class AnomalyResult:
     reason: str
 
 
-def _session_features(session: Session) -> list[float]:
+def _session_features(session: Session) -> list[float] | None:
     """Extract numeric features [duration_min, distance_km, speed_kmh] safely."""
     spd = speed_kmh(session)
+    if spd is None:
+        return None
     return [
         float(session.duration_min),
         float(session.distance_km),
-        float(spd) if spd is not None else 0.0,
+        float(spd),
     ]
 
 
@@ -68,20 +70,34 @@ def score_sessions(
         by_activity.setdefault(session.activity, []).append((idx, session))
 
     for activity, indexed_items in by_activity.items():
-        if len(indexed_items) < _MIN_ACTIVITY_SAMPLES:
-            for idx, session in indexed_items:
+        scorable = [
+            (idx, s, feat)
+            for idx, s in indexed_items
+            if (feat := _session_features(s)) is not None
+        ]
+        for idx, s in indexed_items:
+            if _session_features(s) is None:
+                results[idx] = AnomalyResult(
+                    session=s,
+                    is_anomaly=False,
+                    score=0.0,
+                    reason=f"Durée nulle ou invalide en {activity}.",
+                )
+
+        if len(scorable) < _MIN_ACTIVITY_SAMPLES:
+            for idx, session, _ in scorable:
                 results[idx] = AnomalyResult(
                     session=session,
                     is_anomaly=False,
                     score=0.0,
                     reason=(
                         f"Échantillon insuffisant pour '{activity}' "
-                        f"({len(indexed_items)} < {_MIN_ACTIVITY_SAMPLES})."
+                        f"({len(scorable)} < {_MIN_ACTIVITY_SAMPLES})."
                     ),
                 )
             continue
 
-        features = [_session_features(s) for _, s in indexed_items]
+        features = [feat for _, _, feat in scorable]
         model = IsolationForest(
             contamination=contamination,
             random_state=random_state,
@@ -89,7 +105,7 @@ def score_sessions(
         preds = model.fit_predict(features)
         scores = model.decision_function(features)
 
-        for (idx, session), pred, score in zip(indexed_items, preds, scores):
+        for (idx, session, _), pred, score in zip(scorable, preds, scores):
             is_anom = bool(pred == -1)
             spd = speed_kmh(session)
             spd_txt = f"{spd:.1f} km/h" if spd is not None else "vitesse N/A"
@@ -106,54 +122,3 @@ def score_sessions(
             )
 
     return [r for r in results if r is not None]
-
-
-def evaluate_on_injected(
-    base_sessions: Iterable[Session],
-    injected_anomalies: Iterable[Session],
-    *,
-    contamination: float = 0.1,
-    random_state: int = 42,
-) -> dict[str, float | int]:
-    """Evaluate IsolationForest recall and precision using injected anomalies.
-
-    Args:
-        base_sessions: Normal baseline sessions.
-        injected_anomalies: Known synthetic anomalies to inject during scoring.
-        contamination: Expected anomaly proportion passed to ``score_sessions``.
-        random_state: Seed for reproducibility.
-
-    Returns:
-        Dictionary with ``recall``, ``precision``, ``detected``, and
-        ``total_injected`` metrics.
-    """
-    base_list = list(base_sessions)
-    injected_list = list(injected_anomalies)
-    if not injected_list:
-        return {
-            "recall": 1.0,
-            "precision": 1.0,
-            "detected": 0,
-            "total_injected": 0,
-        }
-
-    combined = base_list + injected_list
-    scored = score_sessions(
-        combined,
-        contamination=contamination,
-        random_state=random_state,
-    )
-
-    injected_results = scored[len(base_list) :]
-    detected = sum(1 for r in injected_results if r.is_anomaly)
-    total_flagged = sum(1 for r in scored if r.is_anomaly)
-
-    recall = detected / len(injected_list)
-    precision = detected / total_flagged if total_flagged > 0 else 0.0
-
-    return {
-        "recall": recall,
-        "precision": precision,
-        "detected": detected,
-        "total_injected": len(injected_list),
-    }
