@@ -1,12 +1,12 @@
 """Tests for SportTrack metrics and generated dataset integrity."""
 
-import csv
 from pathlib import Path
 
 import pytest
 
 from src.metrics import cumulative_duration, progress_per_activity, speed_kmh
 from src.models import Session
+from src.storage import DEFAULT_DB_PATH, load_sessions
 from src.validation import validate_session
 
 
@@ -79,24 +79,14 @@ def test_progress_per_activity_rejects_unknown_activity() -> None:
         progress_per_activity([], "tennis")
 
 
-def test_generated_csv_has_60_valid_sessions() -> None:
-    """data/sessions.csv must contain 60 valid sessions for Ali, Sara, Youssef."""
-    csv_path = Path(__file__).resolve().parent.parent / "data" / "sessions.csv"
-    assert csv_path.exists()
+def test_generated_db_has_60_valid_sessions() -> None:
+    """data/sporttrack.db must contain 60 valid sessions for Ali, Sara, Youssef."""
+    db_path = Path(__file__).resolve().parent.parent / DEFAULT_DB_PATH
+    assert db_path.exists()
 
-    with csv_path.open("r", encoding="utf-8", newline="") as handle:
-        rows = list(csv.DictReader(handle))
+    sessions = load_sessions(db_path)
+    assert len(sessions) == 60
+    assert {s.athlete for s in sessions} == {"Ali", "Sara", "Youssef"}
 
-    assert len(rows) == 60
-    athletes = {row["athlete"] for row in rows}
-    assert athletes == {"Ali", "Sara", "Youssef"}
-
-    for row in rows:
-        session = Session(
-            athlete=row["athlete"],
-            date=row["date"],
-            activity=row["activity"],
-            duration_min=float(row["duration_min"]),
-            distance_km=float(row["distance_km"]),
-        )
+    for session in sessions:
         validate_session(session)

@@ -1,6 +1,5 @@
 """Tests for weekly comparison, goal tracking, and consistency rules."""
 
-import csv
 from pathlib import Path
 
 import pytest
@@ -8,6 +7,7 @@ import pytest
 from src.consistency import check_session, find_suspicious_sessions, summarize_flags_by_rule
 from src.metrics import cumulative_duration
 from src.models import Session
+from src.storage import DEFAULT_DB_PATH, load_sessions
 from src.weekly import (
     compare_last_two_weeks,
     iso_week_key,
@@ -149,19 +149,8 @@ def test_consistency_flags_expected_rules() -> None:
     assert any(flag.rule_id == "R01" for flag in course_fast)
 
 
-def test_sample_sessions_csv_has_no_consistency_flags() -> None:
-    """The teammate-generated baseline dataset should pass all consistency rules."""
-    csv_path = Path(__file__).resolve().parent.parent / "data" / "sessions.csv"
-    with csv_path.open("r", encoding="utf-8", newline="") as handle:
-        rows = list(csv.DictReader(handle))
-    sessions = [
-        Session(
-            athlete=r["athlete"],
-            date=r["date"],
-            activity=r["activity"],
-            duration_min=float(r["duration_min"]),
-            distance_km=float(r["distance_km"]),
-        )
-        for r in rows
-    ]
+def test_sample_sessions_db_has_no_consistency_flags() -> None:
+    """The baseline SQLite dataset should pass all consistency rules."""
+    db_path = Path(__file__).resolve().parent.parent / DEFAULT_DB_PATH
+    sessions = load_sessions(db_path)
     assert find_suspicious_sessions(sessions) == []

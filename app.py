@@ -648,7 +648,7 @@ with top_right:
         _open_add_dialog(default_ath, filter_end)
 
 if st.session_state.load_error:
-    st.error(st.session_state.load_error, title="Erreur de chargement CSV")
+    st.error(st.session_state.load_error, title="Erreur de chargement SQL")
 
 if st.session_state.action_feedback:
     level, message = st.session_state.action_feedback

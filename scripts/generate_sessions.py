@@ -1,4 +1,4 @@
-"""Generate 60 realistic sample sessions for SportTrack and save to data/sessions.csv."""
+"""Generate 60 realistic sample sessions for SportTrack and save to SQLite."""
 
 import csv
 from datetime import date, timedelta
@@ -11,6 +11,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.models import ACTIVITIES, Session
+from src.storage import save_sessions
 from src.validation import validate_session
 
 ATHLETES: tuple[str, ...] = ("Ali", "Sara", "Youssef")
@@ -93,11 +94,11 @@ def write_sessions_csv(sessions: list[Session], output_path: Path) -> None:
 
 
 def main() -> None:
-    """Generate sample sessions and write them to data/sessions.csv."""
-    output_path = PROJECT_ROOT / "data" / "sessions.csv"
+    """Generate sample sessions and persist them to data/sporttrack.db."""
+    db_path = PROJECT_ROOT / "data" / "sporttrack.db"
     sessions = generate_sessions()
-    write_sessions_csv(sessions, output_path)
-    print(f"Generated {len(sessions)} sessions -> {output_path}")
+    save_sessions(sessions, db_path, validate=True)
+    print(f"Generated {len(sessions)} sessions -> {db_path}")
 
 
 if __name__ == "__main__":
