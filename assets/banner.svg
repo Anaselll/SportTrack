@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 160" width="1200" height="160" role="img" aria-label="SportTrack banner">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B0F0D" />
+      <stop offset="100%" stop-color="#121A16" />
+    </linearGradient>
+    <linearGradient id="laneGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#22C55E" stop-opacity="0.04" />
+      <stop offset="55%" stop-color="#22C55E" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#16A34A" stop-opacity="0.06" />
+    </linearGradient>
+    <linearGradient id="curveGrad" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#22C55E" stop-opacity="0.08" />
+      <stop offset="50%" stop-color="#22C55E" stop-opacity="0.35" />
+      <stop offset="100%" stop-color="#22C55E" stop-opacity="0.08" />
+    </linearGradient>
+  </defs>
+
+  <!-- Base surface -->
+  <rect width="1200" height="160" rx="12" fill="url(#bgGrad)" />
+
+  <!-- Subtle diagonal track lane lines -->
+  <g stroke="url(#laneGrad)" stroke-width="2" fill="none">
+    <line x1="-40" y1="150" x2="360" y2="-10" />
+    <line x1="60" y1="170" x2="460" y2="-10" />
+    <line x1="160" y1="170" x2="560" y2="-10" />
+    <line x1="260" y1="170" x2="660" y2="-10" />
+  </g>
+
+  <!-- Abstract track curve -->
+  <path
+    d="M 480 150 C 640 135, 760 40, 1180 28"
+    fill="none"
+    stroke="url(#curveGrad)"
+    stroke-width="2.5"
+  />
+  <path
+    d="M 520 158 C 680 144, 800 58, 1210 46"
+    fill="none"
+    stroke="url(#curveGrad)"
+    stroke-width="1.5"
+    stroke-dasharray="8 8"
+  />
+
+  <!-- Subtle cadence dots -->
+  <g fill="#22C55E">
+    <circle cx="670" cy="108" r="3.5" fill-opacity="0.28" />
+    <circle cx="770" cy="80" r="4.5" fill-opacity="0.35" />
+    <circle cx="885" cy="54" r="3.5" fill-opacity="0.25" />
+    <circle cx="1010" cy="38" r="5" fill-opacity="0.32" />
+    <circle cx="1115" cy="31" r="3" fill-opacity="0.22" />
+  </g>
+
+  <!-- Subtle border -->
+  <rect
+    x="0.5"
+    y="0.5"
+    width="1199"
+    height="159"
+    rx="12"
+    fill="none"
+    stroke="#1F2D26"
+    stroke-width="1"
+  />
+</svg>
