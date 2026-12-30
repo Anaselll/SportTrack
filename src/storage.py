@@ -40,6 +40,8 @@ CSV_FIELDNAMES: tuple[str, ...] = (
     "distance_km",
 )
 
+DEFAULT_CSV_PATH = Path("data/sessions.csv")
+
 
 def _load_dotenv(env_path: Path | None = None) -> None:
     """Populate os.environ from a local .env file without overriding existing vars."""
@@ -454,3 +456,124 @@ def import_csv_to_db(
             db_engine.dispose()
 
     return len(imported)
+
+
+def load_csv_sessions(path: str | Path = DEFAULT_CSV_PATH) -> list[Session]:
+    """Load Session records from a local CSV file without rejecting flagged rows."""
+    csv_path = Path(path)
+    if not csv_path.exists():
+        return []
+
+    sessions: list[Session] = []
+    with csv_path.open("r", encoding="utf-8", newline="") as handle:
+        reader = csv.DictReader(handle)
+        if reader.fieldnames is None:
+            return []
+        missing = [col for col in CSV_FIELDNAMES if col not in reader.fieldnames]
+        if missing:
+            raise ValueError(f"CSV is missing required columns: {missing}")
+
+        for row_num, row in enumerate(reader, start=2):
+            if not any((value or "").strip() for value in row.values()):
+                continue
+            try:
+                duration_min = float(row["duration_min"])
+                distance_km = float(row["distance_km"])
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"Invalid numeric value at CSV row {row_num}: {row!r}"
+                ) from exc
+            sessions.append(
+                Session(
+                    athlete=row["athlete"].strip(),
+                    date=row["date"].strip(),
+                    activity=row["activity"].strip(),
+                    duration_min=duration_min,
+                    distance_km=distance_km,
+                )
+            )
+    return sessions
+
+
+def save_csv_sessions(
+    sessions: Iterable[Session],
+    path: str | Path = DEFAULT_CSV_PATH,
+) -> Path:
+    """Persist Session records to a local CSV file."""
+    csv_path = Path(path)
+    csv_path.parent.mkdir(parents=True, exist_ok=True)
+    with csv_path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=CSV_FIELDNAMES)
+        writer.writeheader()
+        for session in sessions:
+            writer.writerow(
+                {
+                    "athlete": session.athlete,
+                    "date": session.date,
+                    "activity": session.activity,
+                    "duration_min": session.duration_min,
+                    "distance_km": session.distance_km,
+                }
+            )
+    return csv_path
+
+
+def export_sessions_csv(sessions: Iterable[Session]) -> bytes:
+    """Serialize Session records to UTF-8 CSV bytes for download."""
+    buffer = io.StringIO()
+    writer = csv.DictWriter(buffer, fieldnames=CSV_FIELDNAMES)
+    writer.writeheader()
+    for session in sessions:
+        writer.writerow(
+            {
+                "athlete": session.athlete,
+                "date": session.date,
+                "activity": session.activity,
+                "duration_min": session.duration_min,
+                "distance_km": session.distance_km,
+            }
+        )
+    return buffer.getvalue().encode("utf-8")
+
+
+def load_sessions_with_fallback(
+    url: str | None = None,
+    csv_path: str | Path = DEFAULT_CSV_PATH,
+    *,
+    engine: Engine | None = None,
+) -> tuple[list[Session], list[str], str]:
+    """Load sessions and users from MySQL, falling back to local CSV if unavailable.
+
+    Returns:
+        Tuple of ``(sessions, users, backend)`` where ``backend`` is
+        ``"mysql"`` or ``"csv"``.
+    """
+    try:
+        sessions = load_sessions(url, engine=engine)
+        users = load_users(url, engine=engine)
+        return sessions, users, "mysql"
+    except ValueError:
+        sessions = load_csv_sessions(csv_path)
+        users = sorted({s.athlete for s in sessions})
+        return sessions, users, "csv"
+
+
+def save_sessions_with_fallback(
+    sessions: Iterable[Session],
+    url: str | None = None,
+    csv_path: str | Path = DEFAULT_CSV_PATH,
+    *,
+    engine: Engine | None = None,
+) -> str:
+    """Save sessions to MySQL, or to local CSV if MySQL is unavailable.
+
+    Returns:
+        ``"mysql"`` or ``"csv"`` indicating where data was persisted.
+    """
+    session_list = list(sessions)
+    try:
+        save_sessions(session_list, url, engine=engine)
+        return "mysql"
+    except ValueError:
+        save_csv_sessions(session_list, csv_path)
+        return "csv"

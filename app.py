@@ -26,12 +26,15 @@ from src.ml_isolation import (
 from src.models import ACTIVITIES, Session
 from src.report import DEFAULT_REPORTS_DIR, generate_athlete_report
 from src.storage import (
+    DEFAULT_CSV_PATH,
     add_user,
+    export_sessions_csv,
     get_database_url,
     import_csv_to_db,
     load_sessions,
+    load_sessions_with_fallback,
     load_users,
-    save_sessions,
+    save_sessions_with_fallback,
 )
 from src.validation import validate_session
 from src.weekly import (
@@ -79,6 +82,7 @@ def _session_label(global_idx: int, session: Session) -> str:
 def _init_state() -> None:
     """Initialize all application session-state keys in one place."""
     st.session_state.setdefault("db_url", get_database_url())
+    st.session_state.setdefault("storage_backend", "mysql")
     st.session_state.setdefault("load_error", None)
     st.session_state.setdefault("pending_delete_index", None)
     st.session_state.setdefault("action_feedback", None)
@@ -88,11 +92,17 @@ def _init_state() -> None:
 
     if "sessions" not in st.session_state:
         try:
-            st.session_state.sessions = load_sessions(st.session_state.db_url)
-            st.session_state.users = load_users(st.session_state.db_url)
+            sessions, users, backend = load_sessions_with_fallback(
+                st.session_state.db_url,
+                DEFAULT_CSV_PATH,
+            )
+            st.session_state.sessions = sessions
+            st.session_state.users = users
+            st.session_state.storage_backend = backend
         except ValueError as exc:
             st.session_state.sessions = []
             st.session_state.users = []
+            st.session_state.storage_backend = "csv"
             st.session_state.load_error = str(exc)
 
 
@@ -112,7 +122,10 @@ def _confirm_delete() -> None:
     sessions: list[Session] = st.session_state.sessions
     if idx is not None and 0 <= idx < len(sessions):
         removed = sessions.pop(idx)
-        save_sessions(sessions, st.session_state.db_url)
+        backend = save_sessions_with_fallback(
+            sessions, st.session_state.db_url, DEFAULT_CSV_PATH
+        )
+        st.session_state.storage_backend = backend
         st.session_state.sessions = sessions
         st.session_state.action_feedback = (
             "success",
@@ -169,16 +182,31 @@ def _open_add_user_dialog() -> None:
         submitted = st.form_submit_button("Créer l'utilisateur", type="primary")
 
     if submitted:
-        try:
-            created = add_user(new_name, url=st.session_state.db_url)
-            st.session_state.users = load_users(st.session_state.db_url)
+        clean_name = new_name.strip()
+        if not clean_name:
+            st.error("Le nom de l'utilisateur ne peut pas être vide.")
+            return
+        if st.session_state.storage_backend == "mysql":
+            try:
+                created = add_user(clean_name, url=st.session_state.db_url)
+                st.session_state.users = load_users(st.session_state.db_url)
+                st.session_state.action_feedback = (
+                    "success",
+                    f"Utilisateur '{created}' ajouté à MySQL.",
+                )
+                st.rerun()
+            except ValueError as exc:
+                st.error(str(exc), title="Impossible d'ajouter l'utilisateur")
+        else:
+            if clean_name in st.session_state.users:
+                st.error(f"L'utilisateur '{clean_name}' existe déjà.")
+                return
+            st.session_state.users = sorted(set(st.session_state.users) | {clean_name})
             st.session_state.action_feedback = (
                 "success",
-                f"Utilisateur '{created}' ajouté à MySQL.",
+                f"Utilisateur '{clean_name}' ajouté (mode local CSV).",
             )
             st.rerun()
-        except ValueError as exc:
-            st.error(str(exc), title="Impossible d'ajouter l'utilisateur")
 
 
 @st.dialog("Ajouter une séance")
@@ -240,7 +268,10 @@ def _open_add_dialog(
             updated = list(st.session_state.sessions) + [new_session]
             updated.sort(key=lambda s: (s.date, s.athlete))
             flags = check_session(new_session)
-            save_sessions(updated, st.session_state.db_url)
+            backend = save_sessions_with_fallback(
+                updated, st.session_state.db_url, DEFAULT_CSV_PATH
+            )
+            st.session_state.storage_backend = backend
             st.session_state.sessions = updated
             if flags:
                 rules_txt = ", ".join(f"{f.rule_id}: {f.reason}" for f in flags)
@@ -698,6 +729,11 @@ with st.sidebar:
     )
     st.progress(min(1.0, goal_status.progress_pct / 100.0))
 
+    backend_label = (
+        "MySQL" if st.session_state.storage_backend == "mysql" else "CSV local (fallback)"
+    )
+    st.caption(f"Stockage actif : **{backend_label}**")
+
     with st.expander("Connexion MySQL"):
         db_url_input = st.text_input(
             "URL SQLAlchemy MySQL",
@@ -710,12 +746,19 @@ with st.sidebar:
             try:
                 st.session_state.sessions = load_sessions(st.session_state.db_url)
                 st.session_state.users = load_users(st.session_state.db_url)
+                st.session_state.storage_backend = "mysql"
                 st.session_state.load_error = None
                 st.session_state.action_feedback = (
                     "success",
                     "Connexion MySQL réussie et séances rechargées.",
                 )
             except ValueError as exc:
+                sessions, users, backend = load_sessions_with_fallback(
+                    st.session_state.db_url, DEFAULT_CSV_PATH
+                )
+                st.session_state.sessions = sessions
+                st.session_state.users = users
+                st.session_state.storage_backend = backend
                 st.session_state.load_error = str(exc)
             st.rerun()
 
@@ -1041,7 +1084,10 @@ elif current_page == "Séances":
                     updated = list(all_sessions) + [new_session]
                     updated.sort(key=lambda s: (s.date, s.athlete))
                     flags = check_session(new_session)
-                    save_sessions(updated, st.session_state.db_url)
+                    backend = save_sessions_with_fallback(
+                        updated, st.session_state.db_url, DEFAULT_CSV_PATH
+                    )
+                    st.session_state.storage_backend = backend
                     st.session_state.sessions = updated
                     if flags:
                         rules_txt = ", ".join(f"{f.rule_id}: {f.reason}" for f in flags)
@@ -1133,7 +1179,10 @@ elif current_page == "Séances":
                     updated[edit_idx] = edited_session
                     updated.sort(key=lambda s: (s.date, s.athlete))
                     flags = check_session(edited_session)
-                    save_sessions(updated, st.session_state.db_url)
+                    backend = save_sessions_with_fallback(
+                        updated, st.session_state.db_url, DEFAULT_CSV_PATH
+                    )
+                    st.session_state.storage_backend = backend
                     st.session_state.sessions = updated
                     if flags:
                         rules_txt = ", ".join(f"{f.rule_id}: {f.reason}" for f in flags)
@@ -1252,3 +1301,24 @@ elif current_page == "Rapport":
                         mime="application/pdf",
                         key="download_pdf_btn",
                     )
+
+        st.markdown('<div class="section-spacer"></div>', unsafe_allow_html=True)
+        st.subheader("Export CSV des données", anchor=False)
+        athlete_csv_sessions = [s for s in all_sessions if s.athlete == target_athlete]
+        c_csv1, c_csv2 = st.columns(2)
+        with c_csv1:
+            st.download_button(
+                f"Télécharger CSV ({target_athlete})",
+                data=export_sessions_csv(athlete_csv_sessions),
+                file_name=f"sessions_{target_athlete.lower().replace(' ', '_')}.csv",
+                mime="text/csv",
+                key="download_athlete_csv_btn",
+            )
+        with c_csv2:
+            st.download_button(
+                "Télécharger CSV (tous les sportifs)",
+                data=export_sessions_csv(all_sessions),
+                file_name="sessions_export.csv",
+                mime="text/csv",
+                key="download_all_csv_btn",
+            )

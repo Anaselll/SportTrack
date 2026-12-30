@@ -1,5 +1,7 @@
 """Tests for SQLAlchemy-backed MySQL storage and CSV import."""
 
+from pathlib import Path
+
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.pool import StaticPool
@@ -7,12 +9,16 @@ from sqlalchemy.pool import StaticPool
 from src.models import Session
 from src.storage import (
     add_user,
+    export_sessions_csv,
     get_database_url,
     import_csv_to_db,
     init_db,
     load_sessions,
+    load_sessions_with_fallback,
     load_users,
+    save_csv_sessions,
     save_sessions,
+    save_sessions_with_fallback,
 )
 
 
@@ -117,3 +123,28 @@ def test_import_csv_to_db_rejects_missing_columns() -> None:
             import_csv_to_db(bad_csv, engine=engine)
     finally:
         engine.dispose()
+
+
+def test_export_sessions_csv_and_local_fallback(tmp_path: Path) -> None:
+    """Fallback should load/save local CSV when MySQL is unavailable, and export CSV bytes."""
+    csv_path = tmp_path / "sessions.csv"
+    samples = [
+        Session("Ali", "2026-10-01", "course", 40.0, 8.0),
+        Session("Sara", "2026-10-02", "vélo", 60.0, 24.0),
+    ]
+    save_csv_sessions(samples, csv_path)
+
+    bad_url = "mysql+pymysql://invalid:invalid@127.0.0.1:1/nonexistent"
+    loaded, users, backend = load_sessions_with_fallback(bad_url, csv_path)
+    assert backend == "csv"
+    assert loaded == samples
+    assert users == ["Ali", "Sara"]
+
+    updated = samples + [Session("Youssef", "2026-10-03", "natation", 30.0, 1.5)]
+    save_backend = save_sessions_with_fallback(updated, bad_url, csv_path)
+    assert save_backend == "csv"
+
+    csv_bytes = export_sessions_csv(updated)
+    text = csv_bytes.decode("utf-8")
+    assert text.startswith("athlete,date,activity,duration_min,distance_km")
+    assert "Youssef,2026-10-03,natation,30.0,1.5" in text
