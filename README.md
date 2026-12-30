@@ -15,6 +15,7 @@ SportTrack/
 │   ├── banner.svg             # Bannière SVG originale
 │   └── background.jpg         # Image de fond avec superposition sombre
 ├── src/
+│   ├── auth.py                # Authentification admin (PBKDF2-HMAC-SHA256, sans import Streamlit)
 │   ├── models.py              # Dataclass Session, ACTIVITIES, UNITS (sans import Streamlit)
 │   ├── validation.py          # Validation des entrées (durée > 0, distance >= 0, date ISO, sport)
 │   ├── metrics.py             # speed_kmh, cumulative_duration, progress_per_activity
@@ -37,7 +38,7 @@ SportTrack/
 │   ├── consistency_rules.md   # Documentation des règles métier R01-R06
 │   ├── baseline_rules.md      # Hypothèses OMS 2020 pour la baseline normale
 │   └── credits.md             # Crédits graphiques
-└── tests/                     # Suite pytest (validation, métriques, hebdo, stockage, ML)
+└── tests/                     # Suite pytest (auth, validation, métriques, hebdo, stockage, ML)
 ```
 
 ---
@@ -49,7 +50,9 @@ SportTrack/
 uv sync
 ```
 
-### 2. Lancer l'application web (mode local CSV automatique)
+### 2. Authentification et lancement (mode local CSV automatique)
+L'accès au tableau de bord est protégé par un écran de connexion (`src/auth.py`) configuré via `.env` (`ADMIN_USERNAME` et `ADMIN_PASSWORD` ou `ADMIN_PASSWORD_HASH`, par défaut `admin` / `admin`).
+
 Si aucun serveur MySQL n'est démarré, l'application bascule automatiquement sur le fichier local `data/sessions.csv` :
 ```powershell
 uv run streamlit run app.py
@@ -60,7 +63,7 @@ uv run streamlit run app.py
 2. Copier `.env.example` vers `.env` et renseigner vos identifiants (`MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_DATABASE` ou `SPORTTRACK_DATABASE_URL`).
 3. Lancer `uv run streamlit run app.py`, puis utiliser **Importer CSV** dans la barre supérieure pour charger `data/sessions.csv` dans MySQL.
 
-### 4. Lancer les tests automatisés et la détection ML
+### 4. Lancer les tests automatisés (56 tests) et la détection ML
 ```powershell
 uv run python -m pytest -v
 uv run python scripts/predict_sessions.py
