@@ -14,6 +14,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
+from src.auth import verify_admin_credentials
 from src.consistency import RULES_DOC_PATH, check_session, find_suspicious_sessions
 from src.metrics import cumulative_duration, speed_kmh
 from src.ml_isolation import (
@@ -642,6 +643,38 @@ def _build_week_comparison_chart(
     )
 
 
+def _render_login_gate() -> None:
+    """Render the login screen and halt execution until authenticated."""
+    st.session_state.setdefault("authenticated", False)
+    st.session_state.setdefault("auth_username", "")
+
+    if st.session_state.authenticated:
+        return
+
+    _, center_col, _ = st.columns([1.2, 1.4, 1.2])
+    with center_col:
+        st.title("SportTrack", anchor=False)
+        st.markdown(
+            '<p class="banner-subtitle">Connexion requise pour accéder au tableau de bord</p>',
+            unsafe_allow_html=True,
+        )
+        with st.form("dashboard_login_form", clear_on_submit=False):
+            username = st.text_input("Identifiant", placeholder="admin", key="login_user")
+            password = st.text_input("Mot de passe", type="password", key="login_pass")
+            submitted = st.form_submit_button("Se connecter", type="primary", width="stretch")
+
+        if submitted:
+            if verify_admin_credentials(username, password):
+                st.session_state.authenticated = True
+                st.session_state.auth_username = username.strip()
+                st.rerun()
+            else:
+                st.error("Identifiant ou mot de passe incorrect.")
+
+    st.stop()
+
+
+_render_login_gate()
 _init_state()
 
 all_sessions: list[Session] = st.session_state.sessions
@@ -761,6 +794,13 @@ with st.sidebar:
                 st.session_state.storage_backend = backend
                 st.session_state.load_error = str(exc)
             st.rerun()
+
+    st.divider()
+    st.caption(f"Connecté : **{st.session_state.get('auth_username', 'admin')}**")
+    if st.button("Se déconnecter", width="stretch", key="logout_btn"):
+        st.session_state.authenticated = False
+        st.session_state.auth_username = ""
+        st.rerun()
 
 # Apply filters
 filtered_indexed: list[tuple[int, Session]] = [
