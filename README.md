@@ -4,6 +4,17 @@ Application Python (**uv**, **Streamlit**, **Altair**, **ReportLab**, **SQLAlche
 
 ---
 
+## Déploiement en ligne (Cloud)
+
+- **Application en ligne (Streamlit Community Cloud) :** https://sporttrackdasboard.streamlit.app/
+- **Base de données (TiDB Cloud — compatible MySQL) :** connectée via SQLAlchemy + PyMySQL (`SPORTTRACK_DATABASE_URL` configuré dans les **Secrets** de Streamlit Cloud, schéma défini dans `data/schema.sql`).
+- **Accès démonstration (écran de connexion) :**
+  - Identifiant : `admin`
+  - Mot de passe : `mypassword`
+- **Résilience hors ligne :** en exécution locale sans serveur SQL configuré, l'application bascule automatiquement sur `data/sessions.csv`.
+
+---
+
 ## Architecture du projet
 
 ```text
